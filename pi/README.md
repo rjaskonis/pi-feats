@@ -41,6 +41,18 @@ The first startup seeds the image's version of `pi-feats` into the persistent pa
 
 It registers the package in `/root/.pi/agent/settings.json`. Compose mounts `PI_DATA_PATH` (default: `./data`) at `/root/.pi`. Profiles, sessions, credentials, Applications and other runtime state stay in that mount and are not part of the image. Keep the same mount when recreating a deployment, or choose a fresh path for an isolated test instance. Never commit `.env`, `base/.env`, or `data/`.
 
+## Inspect and restart running Pi services
+
+From the default Pi terminal inside the running container, use `pi services status` to inspect the API, Console, and Pulse together. From the Compose project directory on the Docker host, the equivalents are:
+
+```bash
+docker compose exec pi pi services status
+# Restart all three Pi processes inside the existing container.
+docker compose exec pi pi services restart
+```
+
+This is an in-container process restart, not a rebuild, package update, or container restart. Restarting the API or Console can disconnect an open Console session or terminal; use the Docker host shell for the restart. `status` reports process state only; Compose still uses its own health check. For Chrome pairing, see the [Pi Agent Browse guide](../docs/pi-agent-browse.md#remote-pi-on-another-server).
+
 ## Update and rollback
 
 The image installs the latest published Pi CLI in `/usr/local/bin/pi` at build time. This path works in login shells and is not shadowed by the persistent `/root/.pi` mount. Existing runtime files in that mount are left untouched. Rebuild and redeploy to update the CLI; startup does not download it. Set `PI_CLI_VERSION` to pin or roll back the CLI version. Compose disables build-layer caching by default so the `latest` tag is resolved again; set `PI_BUILD_NO_CACHE=false` if you explicitly want to reuse cached layers.

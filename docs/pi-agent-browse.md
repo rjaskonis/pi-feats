@@ -8,13 +8,27 @@ In **Administrative Settings → Pi Agent Browse**, choose **Download ZIP**. Ext
 
 The public `GET /api/browser/pi-agent-browse-extension.zip` route does not require a login. Only this artifact is public: download metadata, Console, pairing, status and revocation require authentication. The archive contains no API token, pairing code or browser credentials. The extension's stable Chrome ID is `heidjicdbehhgidkhaofophkickmhijo`; its origin is checked, but the ID itself is not an authentication credential.
 
-The ZIP is tracked at `assets/browser-downloads/pi-agent-browse-extension.zip` and ships in Git and npm installations. The archive does not embed a destination.
+The ZIP is tracked at `assets/browser-downloads/pi-agent-browse-extension.zip` and ships in Git and npm installations. The archive does not embed a destination. For an interface-only update, reload the same unpacked installation; existing saved connections and pairings stay in Chrome.
 
 ## Add and switch connections
 
-Open the toolbar popup and choose **Manage connections → Add connection**. Paste the full Pi address and one-time code shown by the Console or CLI, optionally name it, and click **Pair and activate**. The same form accepts local and remote endpoints. For manual input, bare `localhost` selects the standalone relay on port `20087`; a remote hostname defaults to TLS on port `443`. Use the exact address from Pi for a custom port or a loopback Console.
+Open the toolbar popup and choose **Manage connections → Add connection**. Paste the full **Pi address** and **Pairing code** shown by the Console, agent, or CLI. Optionally name the connection, then click **Pair and activate**. There is no connection-type selector. The placeholder is a WebSocket example; copy the exact address from Pi, including the port and path when shown.
+
+| Pairing source | Example Pi address |
+| --- | --- |
+| `pi browser pair` on a standalone Pi | `ws://127.0.0.1:20087/extension` |
+| Console on the same computer as Chrome | `ws://127.0.0.1:8767/api/browser/connect` |
+| Console on another computer | `wss://pi.example.com/api/browser/connect` |
+
+Connections, the toolbar popup, and **Browser preferences** use the Console's light palette even when Chrome follows a dark system theme. The **Connected** badge remains green. **Browser preferences** is separate from pairing and contains controls such as tab placement, grouping, and idle cleanup.
 
 Use **Activate** in the popup or settings to switch to a saved destination without another code. The previous connection stops receiving commands before the next opens; tabs are not transferred. **Disconnect** keeps the pairing saved, **Forget** removes it from this Chrome, and **Revoke all browser access** in a Console invalidates credentials at that destination. Chrome reconnects only the selected destination after a restart. If a new pairing fails, the previous pairing remains saved but is not reactivated automatically.
+
+### When the connection does not show up
+
+- If the extension still asks you to choose **Local relay** or **Local Console**, reload the unpacked installation with the universal ZIP. There is no need for a different ZIP per server.
+- If the destination is saved but **Inactive**, click **Activate**. If the extension shows **Pair again**, generate a fresh code for that exact address and profile.
+- If Chrome shows **Connected** but the Pi session reports `server_unavailable`, check that the correct destination is active and the Pi API is up. Once the API is available, open a fresh Pi session in the same profile. A running service can still need a fresh session after an API restart; do not generate another code just for this.
 
 ## Local Console: the Pi API and Chrome on the same computer
 
@@ -81,6 +95,6 @@ The older native relay build is still available for standalone upstream-compatib
 
 ## Validation and current limits
 
-Automated tests cover real WebSocket exchanges, profile routing, persistence, reconnect, revocation, code rejection, worker authorization, signed credential files, and an isolated daemon/CLI lifecycle. The opt-in `tests/browser-extension-chrome.test.ts` loads the bundled ZIP into an isolated Chromium profile, pairs against standalone and Console WS plus two local WSS fixtures, switches between saved destinations and profiles, checks rejection of an obsolete code and restarts Chromium. Run it with `PI_BROWSE_TEST_CHROMIUM=/path/to/chromium node --experimental-strip-types --test tests/browser-extension-chrome.test.ts`. The WSS fixtures do not replace validation of an actual remote reverse proxy. No remote server is modified or tested without explicit authorization.
+Automated tests cover real WebSocket exchanges, profile routing, persistence, reconnect, revocation, code rejection, worker authorization, signed credential files, and an isolated daemon/CLI lifecycle. The opt-in `tests/browser-extension-chrome.test.ts` loads the bundled ZIP into an isolated Chromium profile, pairs against standalone and Console WS plus two local WSS fixtures, switches between saved destinations and profiles, checks rejection of an obsolete code, restarts Chromium, and verifies the light theme and WebSocket placeholder under a dark system preference. Run it with `PI_BROWSE_TEST_CHROMIUM=/path/to/chromium node --experimental-strip-types --test tests/browser-extension-chrome.test.ts`. The WSS fixtures do not replace validation of an actual remote reverse proxy. No remote server is modified or tested without explicit authorization.
 
 On the Pi server, Console Chat, API workers, and new Pi CLI/TUI sessions (including in Console Terminal) use the existing profile-bound Console pairing, either local or remote. The launcher obtains the selected profile's worker capability through a private local socket before applying Nono. It does not receive the administrative API token. If the server browser service stops, report it as unavailable and open a new Pi session after it returns; do not use the local relay as a fallback. Standalone Pi sessions outside the server use the local relay. The relay is started on demand, not registered as an OS service or automatically started at login.

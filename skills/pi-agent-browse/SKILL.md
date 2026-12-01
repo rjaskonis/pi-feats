@@ -23,7 +23,7 @@ Show a short, complete checklist, using the returned address and code:
 
 1. Open Pi Agent Browse settings via the toolbar popup → **Manage connections**, the returned `setup.extensionSettingsUrl`, or `chrome://extensions` → **Pi Agent Browse** → **Details** → **Extension options**.
 2. Choose **Add connection**. The same form accepts local and remote Pi addresses.
-3. Give separate clearly labeled **Pi address** and **Pairing code** values, then say to click **Pair and activate**. Explain that the code expires in five minutes and only the latest generated code is valid. Do not describe a loopback address as a public website.
+3. Give separate clearly labeled **Pi address** and **Pairing code** values, then say to click **Pair and activate**. Keep the full `ws://` or `wss://` address, including any port and path; do not replace it with a Console web URL. Explain that the code expires in five minutes and only the latest generated code is valid. Do not describe a loopback address as a public website.
 
 Do not assume the user knows where settings or the pairing form are. If they say the extension is already installed, skip download and installation instructions. If it is not installed, give only the missing installation steps: download ZIP from Console → Administrative Settings → Pi Agent Browse, extract to a stable folder, then `chrome://extensions` → Developer mode → **Load unpacked**, selecting the folder containing `manifest.json`. Generate the code after installation if the initial code would expire. Do not claim a standard folder is installed without checking.
 
@@ -40,7 +40,7 @@ Use the returned values, without guessing:
 3. Provide the returned full `endpoint`, one-time `code`, and expiry. Tell the user to paste the endpoint and code and click **Pair and activate**. If installation takes longer than the expiry, generate a replacement only when needed.
 4. Recheck `status` after the user connects (at most one short bounded check before they reply). Confirm only when connected and then continue the original task.
 
-The administrative Console profile picker is an alternative, not a requirement. If `setup.nextStep` is `check_server_browser_service`, report the service outage; do not generate a local code.
+The administrative Console profile picker is an alternative, not a requirement. If `setup.nextStep` is `check_server_browser_service`, report that this Pi session cannot reach the browser service. If Chrome shows **Connected** and the API is available, ask the user to open a fresh Pi session in the same profile, especially after an API restart. Do not generate another code or switch providers just because the session is stale.
 
 If `setup.nextStep` is `administrator_setup_required`, explain plainly that the server's secure browser connection must be configured by its administrator. The ZIP alone is not sufficient. Do not switch modes, install a local relay, guess a public URL, or attempt remote configuration. Access from another machine requires a public HTTPS origin and WSS routing. Same-machine Console pairing uses loopback directly and does not need either.
 

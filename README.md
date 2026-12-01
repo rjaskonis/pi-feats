@@ -458,7 +458,7 @@ Extension names are shared by the CLI, API/Console, and profile runtime. Scoped 
 
 `sessions list` reads each new or changed transcript once and reuses metadata for unchanged files. The disposable `.session-list-index.json` lives in the active agent directory (the named profile directory for named profiles). It contains listing metadata and a bounded first-message preview, not full transcripts; it is written with owner-only permissions. Deleting it forces a fresh scan. Listing does not migrate or rewrite transcripts.
 
-### Guardrails, Pulse, API, and Console
+### Guardrails and service management
 
 ```bash
 # Validate and inspect Guardrails
@@ -494,7 +494,9 @@ pi console restart
 pi console stop
 ```
 
-`pi services status` (or just `pi services`) reports local process state and, when applicable, the listening address; it is not an HTTP health check. `restart` stops Console, Pulse, and API in that order, then starts API, Pulse, and Console. Lifecycle commands continue if one service fails and return a nonzero exit code with a per-service result. Services belong to the default runtime, not to a named profile.
+`pi services status` (or just `pi services`) prints one row per service with its process state, PID when running, and the recorded API or Console address. It does not start services or make HTTP health checks. `start` skips running services; `stop` skips services that are already down. `restart` stops Console → Pulse → API, then starts API → Pulse → Console. If a service fails to stop, it is not started again; the other services are still processed. Check the final table for per-service results. A command failure returns a nonzero exit code, but stopped services are normal in a `status` listing.
+
+Run these commands from the default runtime's terminal, without a profile selector. `pi services` manages only the API, Console, and Pulse on that installation; it does not update the package, restart a container, or manage the standalone Chrome relay.
 
 ### Remote operation
 
@@ -510,6 +512,7 @@ pi remote:production profile support skills list
 pi remote:production profile support skills enable incident-response
 pi remote:production profile support sessions list
 pi remote:production packages list
+pi remote:production services status
 pi remote:production bash
 
 # Remove a remote registration and its locally stored password, if any
@@ -526,7 +529,7 @@ If Pi exits with `ENOTCONN` from `uv_cwd` when launched from a disconnected SSHF
 | --- | --- |
 | API Server | HTTP API, Applications, profile administration, sessions, logs, and terminal tickets. |
 | Browser Harness | Profile-scoped Steel automation by default, with explicit external CDP connections. |
-| CLI Resources | Resource, package, session, and profile commands. |
+| CLI Resources | Resource, package, session, profile, and service management commands. |
 | Context Memory | Persistent operational and personal context for new sessions. |
 | Guardrails | Input, tool, and output policy stages. |
 | Pi Console WebUI | Browser-based operations console and terminal client. |
@@ -558,7 +561,9 @@ The harness opens dedicated agent tabs. To control an existing external tab expl
 
 Pi Agent Browse opens agent-controlled Chrome tabs in the background after one-time extension pairing. It does not replace Browser Harness or change an explicit Steel/CDP selection. Pi recommends it first for a generic request to use the user's own Chrome, using the profile-bound `pi_browser` tool.
 
-In **Administrative Settings → Pi Agent Browse**, download the public extension ZIP and follow the local or remote onboarding. Locally, `pi browser pair` starts one shared loopback Node relay and pairs Chrome once; no separate native binary is required. Once connected, Chrome is available to all local Pi Profiles without additional setup; each profile can operate only the tabs it creates. Remotely, ask the agent for a single-use code for its current Pi Profile, or select the profile in Console and generate a code there. Other profiles cannot use that browser; the extension connects outbound over WSS with no relay installation on the Chrome computer. Remote transport requires a configured public HTTPS origin and a reverse proxy that forwards `/api/browser/connect` WebSocket upgrades to the API.
+Install the universal ZIP once from **Administrative Settings → Pi Agent Browse**. In Chrome, open **Manage connections → Add connection**, then paste the full WebSocket address and one-time code from the Console, the current Console agent, or `pi browser pair`. The form is the same for `ws://` loopback and `wss://` remote connections. Use the toolbar popup to switch between saved servers or Console profiles. Only one saved connection is active, and switching does not require a new download or code.
+
+Standalone `pi browser pair` starts one shared loopback relay for all local Pi Profiles. A Console pairing grants access only to the selected Pi Profile. Remote Chrome connects outbound over WSS and needs no local relay; the Pi API must have a configured public HTTPS origin and receive WebSocket upgrades on `/api/browser/connect`.
 
 See [the installation, pairing and security guide](docs/pi-agent-browse.md). The public package includes the extension ZIP and shared Node relay source. The optional legacy native relay/private distribution remains separate. Tab access is profile-scoped; Console pairing management stays authenticated even though the ZIP download is public.
 

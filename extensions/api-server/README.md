@@ -8,7 +8,10 @@ HTTP server for pi with CLI-compatible persistent sessions.
 pi api start
 pi api stop
 pi api status
+pi api restart
 ```
+
+Use [`pi services status` or `pi services restart`](../../README.md#guardrails-and-service-management) to manage the API, Console, and Pulse together from the default Pi runtime. Use `GET /api/health` to check HTTP readiness; the CLI status table only reports process state.
 
 `start` creates `~/.pi/agent/api-server.json` when absent and generates its `apiToken`. Existing `api` settings are migrated automatically from `settings.json`. Runtime state and logs are stored at:
 
@@ -28,7 +31,7 @@ pi api status
 }
 ```
 
-Restart with `pi api stop && pi api start` after changing host, port, or CORS.
+Restart with `pi api restart` after changing host, port, or CORS. If Chrome still shows **Connected** but an existing Pi session can no longer use Pi Agent Browse after the API restart, start a fresh session in the same profile rather than pairing again.
 
 ## Authentication
 
