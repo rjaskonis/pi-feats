@@ -57,7 +57,7 @@ export async function handleBrowserCli(args: string[], profile: string, root: st
   const remote = !!(environment.PI_BROWSER_ENDPOINT || environment.PI_BROWSER_TOKEN || expectsServerBrowser(environment));
   if (remote && action === "pair" && profile === "default" && !profileSession && environment.PI_BROWSER_ENDPOINT && environment.PI_BROWSER_TOKEN) {
     const result = await executeBrowserAction(root, { action: "pair", loopbackOnly: true }, undefined, environment);
-    console.log(`Pairing code: ${result.code}\nExpires: ${new Date(result.expiresAt).toISOString()}\nExtension ZIP: ${result.downloadUrl}\nOpen Pi Agent Browse Settings, choose Local Console (${result.address}), paste the code and click Connect.`);
+    console.log(`Pi address: ${result.endpoint ?? result.address}\nPairing code: ${result.code}\nExpires: ${new Date(result.expiresAt).toISOString()}\nExtension ZIP (first installation only): ${result.downloadUrl}\nIn Pi Agent Browse, open Connections → Add connection, paste the address and code, and click Pair and activate.`);
     return;
   }
   if (remote && action !== "status") throw new Error("Use the Console to manage server browser pairing. This server does not use the standalone local relay.");
@@ -117,7 +117,7 @@ export async function handleBrowserCli(args: string[], profile: string, root: st
   if (action === "install") console.log(`Shared browser relay ready at 127.0.0.1:${port}. Run pi browser pair if Chrome has not been paired.`);
   else if (action === "pair") {
     const result = await browserRequest(connection, "/api/browser/profiles/default/pair", {});
-    console.log(`Pairing code: ${result.code}\nExpires: ${new Date(result.expiresAt).toISOString()}\nOpen Pi Agent Browse Settings, choose Local relay, enter 127.0.0.1:${port}, paste the code and Connect. Once connected, Chrome is ready to use from any local Pi Profile.`);
+    console.log(`Pi address: ws://127.0.0.1:${port}/extension\nPairing code: ${result.code}\nExpires: ${new Date(result.expiresAt).toISOString()}\nIn Pi Agent Browse, open Connections → Add connection, paste the address and code, and click Pair and activate. While active, Chrome is available to every local Pi Profile.`);
   } else if (action === "unpair") {
     await browserRequest(connection, "/api/browser/local/unpair", {});
     console.log("All local Chrome pairings removed.");

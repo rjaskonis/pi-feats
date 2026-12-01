@@ -10,7 +10,7 @@ For a generic “use my browser” or “open this in my Chrome” request, pref
 A request to connect authorizes checking status and generating a temporary pairing code for the current server profile (or from the default terminal for a local relay). It does not authorize installing packages, modifying remote configuration, revoking existing credentials or taking control of an existing personal tab. Reply in the user's language; keep the English labels they will see in Chrome. Do not expose browser IDs, JSON, internal paths or implementation terms such as broker/worker unless troubleshooting requires them.
 
 1. Check `pi_browser` with `action: "status"`. Read `connectionState` and `setup.mode/nextStep`. A saved browser with `connected: false` is NOT a live connection, and does not prove the extension is installed or ready on this computer. Never say "connected" until a live status check confirms it.
-2. If the intended browser is connected, confirm briefly and perform the requested task. Do not generate a code unless the user explicitly wants to add a different browser.
+2. If the intended browser is connected, confirm briefly and perform the requested task. If the destination is saved but inactive, ask the user to click **Activate** in Pi Agent Browse; switching does not require a code or ZIP. Only one saved connection is active at a time.
 3. If the user asks to connect and no browser is connected, take the appropriate local/Console branch below immediately. Do not merely tell them to "check the extension and let me know", or wait for them to know they need a pairing code. If they only asked for status, report it without creating a code.
 
 ### Local connection
@@ -21,13 +21,13 @@ If Chrome has not been paired or the relay is not running, use `pi browser pair`
 
 Show a short, complete checklist, using the returned address and code:
 
-1. Open Pi Agent Browse settings in Chrome. Offer the `setup.extensionSettingsUrl` to copy into the Chrome address bar, or `chrome://extensions` → **Pi Agent Browse** → **Details** → **Extension options**. Clicking the toolbar icon is NOT a reliable way to open settings: it may authorize the current personal tab.
-2. In **Connect Chrome**, choose **Local relay** under **Connect to**. In older extension builds, the form may be under **advanced**.
-3. Give separate clearly labeled **Local relay address** and **Pairing code** values, then say to click **Connect**. Explain in one sentence that the code expires in five minutes and only the latest generated code is valid. Do not describe a loopback address as a public website.
+1. Open Pi Agent Browse settings via the toolbar popup → **Manage connections**, the returned `setup.extensionSettingsUrl`, or `chrome://extensions` → **Pi Agent Browse** → **Details** → **Extension options**.
+2. Choose **Add connection**. The same form accepts local and remote Pi addresses.
+3. Give separate clearly labeled **Pi address** and **Pairing code** values, then say to click **Pair and activate**. Explain that the code expires in five minutes and only the latest generated code is valid. Do not describe a loopback address as a public website.
 
 Do not assume the user knows where settings or the pairing form are. If they say the extension is already installed, skip download and installation instructions. If it is not installed, give only the missing installation steps: download ZIP from Console → Administrative Settings → Pi Agent Browse, extract to a stable folder, then `chrome://extensions` → Developer mode → **Load unpacked**, selecting the folder containing `manifest.json`. Generate the code after installation if the initial code would expire. Do not claim a standard folder is installed without checking.
 
-After Chrome connects, verify the connection and continue the user's task. Do not request another pairing when switching local profiles. Recheck status once after a short bounded wait if execution can continue; otherwise check immediately when the user responds. Never end with only "tell me when connected" without verification. Do not poll indefinitely, regenerate codes while waiting, repeat installation instructions, or open an unrelated task. If still disconnected, explain the one next check: exact address from this code generation, correct Local relay mode, or the error shown in the extension. Ask for that error or a screenshot rather than cycling through generic advice. Do not claim there is a **Reconnect** button unless it is actually shown.
+After Chrome connects, verify the connection and continue the user's task. Do not request another pairing when switching local profiles. Recheck status once after a short bounded wait if execution can continue; otherwise check immediately when the user responds. Never end with only "tell me when connected" without verification. Do not poll indefinitely, regenerate codes while waiting, repeat installation instructions, or open an unrelated task. If still disconnected, check whether this connection is active, whether the exact address was copied, or whether the extension shows an error. Ask for that error or a screenshot rather than cycling through generic advice. Do not claim there is a **Reconnect** button unless it is actually shown.
 
 ### Console connection (same computer or remote)
 
@@ -35,9 +35,9 @@ When `setup.mode` is `console`, local shell commands run on the server, NOT the 
 
 Use the returned values, without guessing:
 
-1. Provide `downloadUrl` as a clickable ZIP download link. Unless already installed, tell the user to extract to a stable folder and open `chrome://extensions` → **Developer mode** → **Load unpacked**, selecting the folder containing `manifest.json`.
-2. Open the returned extension settings URL in that Chrome, or use **Details** → **Extension options**. Under **Connect Chrome**, choose **Local Console** if the pairing result is `mode: loopback` and Chrome runs on the Pi API host. Otherwise use **Remote server** for `mode: remote`. Never give a loopback ZIP or address to Chrome on a different machine.
-3. Give the returned server `address`, one-time `code`, and expiry. Tell the user to paste the code and click **Connect**. If installation takes longer than the expiry, generate a replacement only when needed.
+1. Only for installation or upgrade from the single-destination build, provide `downloadUrl` as a clickable ZIP link. For a new installation, extract to a stable folder and load it in `chrome://extensions` → **Developer mode** → **Load unpacked**. For an upgrade, replace the files in the loaded folder and click **Reload**. The universal ZIP is not tied to a server.
+2. Open the returned settings URL or **Details** → **Extension options**, then choose **Add connection**. A `mode: loopback` address works only if Chrome runs on the Pi API host. On another machine, use a configured WSS address.
+3. Provide the returned full `endpoint`, one-time `code`, and expiry. Tell the user to paste the endpoint and code and click **Pair and activate**. If installation takes longer than the expiry, generate a replacement only when needed.
 4. Recheck `status` after the user connects (at most one short bounded check before they reply). Confirm only when connected and then continue the original task.
 
 The administrative Console profile picker is an alternative, not a requirement. If `setup.nextStep` is `check_server_browser_service`, report the service outage; do not generate a local code.

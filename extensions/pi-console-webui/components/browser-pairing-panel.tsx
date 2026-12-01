@@ -12,31 +12,31 @@ async function request(path: string, method = "GET", signal?: AbortSignal) {
   if (!response.ok) throw new Error(data.error?.message ?? data.error ?? "Browser request failed");
   return data;
 }
-function CopyPairingCode({ code }: { code: string }) {
+function CopyPairingValue({ value, label }: { value: string; label: string }) {
   const [notice, setNotice] = useState("");
   useEffect(() => {
-    if (notice !== "Code copied.") return;
+    if (notice !== "Copied.") return;
     const timer = window.setTimeout(() => setNotice(""), 2000);
     return () => window.clearTimeout(timer);
   }, [notice]);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(code);
-      setNotice("Code copied.");
-    } catch { setNotice("Could not copy. Select the code above and copy it manually."); }
+      await navigator.clipboard.writeText(value);
+      setNotice("Copied.");
+    } catch { setNotice(`Could not copy. Select the ${label} above and copy it manually.`); }
   }
-  const copied = notice === "Code copied.";
+  const copied = notice === "Copied.";
   return <>
     <Button type="button" className="inline-flex items-center gap-2" onClick={() => void copy()}>
       {copied ? <Check size={16} aria-hidden="true"/> : <Copy size={16} aria-hidden="true"/>}
-      {copied ? "Copied" : "Copy code"}
+      {copied ? "Copied" : `Copy ${label}`}
     </Button>
     <span role="status" className="ml-2 text-sm">{notice}</span>
   </>;
 }
 function ProfileBrowserPairing({ profile, localConsole }: { profile: string; localConsole: boolean }) {
   const [status, setStatus] = useState<BrowserStatus>();
-  const [code, setCode] = useState<{ code: string; expiresAt: number }>();
+  const [code, setCode] = useState<{ code: string; expiresAt: number; endpoint?: string }>();
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState<"pair" | "unpair">();
   const [error, setError] = useState("");
@@ -69,13 +69,18 @@ function ProfileBrowserPairing({ profile, localConsole }: { profile: string; loc
     {error && <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800">{error}</p>}
     {!status ? <p role="status" className="text-sm text-zinc-500">Checking browser pairing…</p> : !status.available || (loopback && !localConsole) ?
       <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">{localConsole ? "Browser pairing is unavailable. Check the Pi API configuration." : "For pairing from another computer, configure the Pi API public HTTPS origin and proxy WebSocket upgrades for /api/browser/connect."}</p> : <>
-        <p className="text-sm text-zinc-600">In the Chrome extension downloaded from this Console, choose <strong>{loopback ? "Local Console" : "Remote server"}</strong>, paste the code, then click <strong>Connect</strong>.</p>
+        <p className="text-sm text-zinc-600">In Pi Agent Browse, choose <strong>Add connection</strong>, paste the address and pairing code, then click <strong>Pair and activate</strong>.</p>
         <Button type="button" disabled={!!busy} className="inline-flex items-center gap-2" onClick={() => void act("pair")}>
           {busy === "pair" ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true"/> : <KeyRound size={16} aria-hidden="true"/>}
           {busy === "pair" ? "Generating code…" : "Generate pairing code"}
         </Button>
         {code && <div role="status" className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950">
-          {now >= code.expiresAt ? <p>Pairing code expired. Generate a new code.</p> : !status.pairingPending ? <p>Pairing code used or invalidated. Check the browser connection below.</p> : <><p className="font-mono text-2xl">{code.code}</p><p>One use. Expires at {new Date(code.expiresAt).toLocaleTimeString()}. Generating another code replaces this one.</p><CopyPairingCode key={code.code} code={code.code}/></>}
+          {now >= code.expiresAt ? <p>Pairing code expired. Generate a new code.</p> : !status.pairingPending ? <p>Pairing code used or invalidated. Check the browser connection below.</p> : <>
+            {code.endpoint && <div className="space-y-1"><p>Pi address</p><p className="break-all font-mono">{code.endpoint}</p><CopyPairingValue key={code.endpoint} value={code.endpoint} label="address"/></div>}
+            <p>Pairing code</p><p className="font-mono text-2xl">{code.code}</p>
+            <p>One use. Expires at {new Date(code.expiresAt).toLocaleTimeString()}. Generating another code replaces this one.</p>
+            <CopyPairingValue key={code.code} value={code.code} label="code"/>
+          </>}
         </div>}
       </>}
     {status && <section className="space-y-2" aria-label="Paired browsers">
@@ -135,7 +140,7 @@ export function BrowserPairingPanel() {
       <ol className="list-decimal space-y-1 pl-5 text-sm">
         <li>Install the extension using the ZIP above.</li>
         <li>In a terminal outside any named profile, run <code>pi browser pair</code>. This starts the shared relay and prints a code. Skip this step if Chrome is already paired with the shared relay.</li>
-        <li>In extension Settings, choose <strong>Local relay</strong>. Copy the address and code printed by the CLI, then click <strong>Connect</strong>.</li>
+        <li>In the extension, choose <strong>Add connection</strong>. Paste the address and code from the CLI, then click <strong>Pair and activate</strong>.</li>
       </ol>
       <p className="text-sm">Once connected, Chrome is ready to use from any local Pi Profile. No profile selection or extra setup is needed. Each profile can operate only the tabs it opens.</p>
     </section>

@@ -90,6 +90,7 @@ test("loopback Console and default CLI pair directly with the profile broker ove
   assert.equal((await server.inject({ method: "POST", url: pairPath })).statusCode, 401);
   const viaConsole = await server.inject({ method: "POST", url: pairPath, headers: { authorization: "Bearer admin" } });
   assert.equal(viaConsole.statusCode, 200);
+  assert.equal(viaConsole.json().endpoint, endpoint);
   const consoleBrowser = await connect(endpoint, "console-browser", { code: viaConsole.json().code }, endpoint, port);
   consoleBrowser.socket.close();
   await once(consoleBrowser.socket, "close");
@@ -99,7 +100,8 @@ test("loopback Console and default CLI pair directly with the profile broker ove
     env: { ...process.env, PI_PROFILE_REEXEC: "", PI_BROWSER_SERVER_MODE: "1", PI_BROWSER_ENDPOINT: "", PI_BROWSER_TOKEN: "" }, timeout: 5000,
   });
   assert.ok(stdout.includes(downloadUrl));
-  assert.match(stdout, /choose Local Console/);
+  assert.ok(stdout.includes(`Pi address: ${endpoint}`));
+  assert.match(stdout, /Add connection/);
   const code = stdout.match(/Pairing code: ([A-Z0-9]{4}-[A-Z0-9]{4})/)![1];
   const cliBrowser = await connect(endpoint, "cli-browser", { code }, endpoint, port);
   assert.equal(broker.status("default").browsers.some(browser => browser.connected), true);

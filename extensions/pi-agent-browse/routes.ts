@@ -56,7 +56,7 @@ export async function registerBrowserRoutes(server: FastifyInstance, options: {
           await broker.revokePreviousProfileBindings(profile, binding);
           if (options.profileBinding(profile) !== binding) return reply.code(409).send({ error: "Profile changed; request a new code" });
         }
-        return broker.pair(binding);
+        return { ...await broker.pair(binding), ...(options.endpoint ? { endpoint: options.endpoint } : {}) };
       },
     });
   }
@@ -78,7 +78,7 @@ export async function registerBrowserRoutes(server: FastifyInstance, options: {
         const address = new URL(options.endpoint).host;
         if (options.profileBinding) await broker.revokePreviousProfileBindings(profile, binding);
         if (broker.workerTokens.get(binding) !== token || (options.profileBinding && options.profileBinding(profile) !== binding)) return reply.code(401).send({ error: "Invalid browser worker capability" });
-        return { result: { ...await broker.pair(binding), mode: transport, address, downloadUrl: options.pairingDownloadUrl, extensionSettingsUrl: `${extensionOrigin}/settings.html` } };
+        return { result: { ...await broker.pair(binding), mode: transport, address, endpoint: options.endpoint, downloadUrl: options.pairingDownloadUrl, extensionSettingsUrl: `${extensionOrigin}/settings.html` } };
       }
       const shared = options.sharedLocal;
       const actionResult = await browserAction(shared ? {

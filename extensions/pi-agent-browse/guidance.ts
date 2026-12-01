@@ -20,14 +20,14 @@ export function browserStatusGuidance(status: Status, mode: "local" | "console",
         : connected
         ? "The browser is connected. Continue the requested task without pairing again."
         : state === "paired_disconnected"
-          ? "Chrome is already paired but offline. Ask the user to open Chrome and check the connection status in extension settings. Do not pair again unless the extension actually needs pairing."
+          ? "Chrome is already paired but offline. Ask the user to open Pi Agent Browse and activate this saved connection. Do not pair again unless Chrome reports that it needs pairing."
           : mode === "local"
             ? "Pair Chrome once with the shared relay using pi browser pair from the default local terminal. All local Pi Profiles can use it once connected."
           : status.available === false
             ? "Remote pairing is unavailable. Explain that the server administrator must configure HTTPS/WSS; do not generate a local code in an API worker."
             : status.transport === "loopback"
-              ? "Chrome must be on the same computer as the Pi API. Call pi_browser with action pair and provide the ZIP link, code, and expiry. In the extension choose Local Console. No HTTPS or standalone relay is needed."
-              : "If the user asks to connect Chrome, call pi_browser with action pair. Use the returned ZIP download link, server address, code and expiry. The browser is available only to this Pi Profile. Use Remote server in the extension; do not generate a loopback code.",
+              ? "Chrome must be on the same computer as the Pi API. If this destination is not saved, call pi_browser with action pair. In Pi Agent Browse choose Add connection and paste the returned endpoint and code. The universal ZIP is only needed for installation or upgrade."
+              : "If this destination is not saved, call pi_browser with action pair. In Pi Agent Browse choose Add connection and paste the returned endpoint and code. The browser is available only to this Pi Profile. The universal ZIP is only needed for installation or upgrade; do not generate a loopback code.",
     },
   };
 }

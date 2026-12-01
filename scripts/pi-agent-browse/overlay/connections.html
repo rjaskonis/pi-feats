@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Connections · Pi Agent Browse</title>
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <img src="/icons/icon-48.png" alt="" width="40" height="40">
+      <div><p>PI AGENT BROWSE</p><h1>Connections</h1></div>
+      <button id="add" class="primary" type="button">+ Add connection</button>
+    </header>
+    <p class="intro">Choose which Pi can use this Chrome. Only one connection can be active at a time.</p>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <p id="loading" role="status">Loading connections…</p>
+    <section id="active" class="active" aria-labelledby="active-title" hidden>
+      <h2 id="active-title">Active connection</h2><div id="active-entry"></div>
+    </section>
+    <section id="saved" aria-labelledby="saved-title" hidden>
+      <h2 id="saved-title">Saved connections</h2><ul id="entries"></ul>
+    </section>
+    <section class="empty" id="empty" hidden>
+      <span class="empty-mark" aria-hidden="true">↗</span>
+      <h2>Connect your first Pi</h2>
+      <p>Get an address and pairing code from your Pi Console, or run <code>pi browser pair</code> on this computer.</p>
+      <button id="add-first" class="primary" type="button">Add connection</button>
+    </section>
+    <footer><a id="preferences" href="preferences.html">Browser preferences</a><button id="diagnostics" type="button">Copy diagnostics</button><button id="manage" type="button">Manage connections ↗</button></footer>
+  </main>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="edit-form">
+      <h2 id="editor-title">Add connection</h2>
+      <p id="edit-help"></p>
+      <div id="server-fields">
+        <label for="address">Pi address</label>
+        <input id="address" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="localhost or https://pi.example.com" maxlength="1024">
+        <small>Paste the address Pi shows with the pairing code.</small>
+        <label for="pair-code">Pairing code</label>
+        <input id="pair-code" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" maxlength="14">
+      </div>
+      <label for="name">Name <span id="optional">(optional)</span></label>
+      <input id="name" type="text" maxlength="80" placeholder="e.g. Work · Support">
+      <p class="notice" id="edit-status" role="status" hidden></p>
+      <div class="buttons">
+        <button id="cancel" type="button">Cancel</button>
+        <button id="submit" class="primary" type="submit">Pair and activate</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/src/status/pi-connections-page.ts"></script>
+</body>
+</html>
