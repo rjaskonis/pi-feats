@@ -88,8 +88,8 @@ External connections do not have a Steel viewer or export their cookies to Pi.
 `/browser-status` identifies the selection; `/browser-release` disconnects it, retaining
 the selection for reconnection. It does not terminate an external browser.
 
-Do not type credentials. Ask the user to handle authentication, MFA, CAPTCHA, or payment
-confirmation. Do not expose endpoint credentials or query tokens in status messages.
+An explicit request to access a site or account authorizes signing in through its normal login flow with credentials already provided by the user or configured for that account. Do not require a separate confirmation or manual login.
+Use the site's normal verification flow when supported by the available tools. If a CAPTCHA or MFA challenge blocks progress, report the blocker. Ask the user to confirm sensitive transactions separately. Do not bypass authentication or expose credentials in replies. Do not expose endpoint credentials or query tokens in status messages.
 
 ## Tool hierarchy
 
