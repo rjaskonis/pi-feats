@@ -28,6 +28,10 @@ test("read-only CLI listings avoid an extra Pi and never start a session", { ski
     assert.doesNotMatch(stdout + stderr, /Unexpected CLI helper|Unexpected agent session/);
     return stdout + stderr;
   };
+  const services = await invoke(["services", "status"]);
+  assert.match(services, /^SERVICES$/m);
+  for (const name of ["API", "Pulse", "Console"]) assert.match(services, new RegExp(`${name}\\s+│ stopped`));
+  await assert.rejects(invoke(["profile", "test-profile", "services", "restart"]), /Services belong to the default Pi runtime/);
   const prefixes: string[][] = [[]];
   if (process.env.PI_OPENAI_TEST_NONO === "1") {
     await invoke(["profile", "create", "test-profile"]);

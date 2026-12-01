@@ -248,6 +248,10 @@ function extractProfile(args: string[]) {
 }
 
 async function reexecWithProfile(name: string, args: string[]) {
+  if (args[0] === "services") {
+    const { servicesProfileError } = await import("./lib/cli-services.ts");
+    fail(servicesProfileError);
+  }
   if (name !== "default" && (!validProfileName(name) || !existsSync(join(profileDir(name), "settings.json")))) {
     fail(`profile '${name}' does not exist.`);
   }

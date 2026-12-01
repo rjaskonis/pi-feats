@@ -9,6 +9,7 @@ import { packageExtensions, type InstalledPackage } from "./lib/package-resource
 import { extensionCatalog, resolveExtension, updatedExtensionSettings } from "./lib/extension-catalog.ts";
 export { updatedExtensionSettings } from "./lib/extension-catalog.ts";
 import { withoutTuiModeArgs } from "./lib/cli-tui-mode.ts";
+import { manageServices, servicesProfileError } from "./lib/cli-services.ts";
 import { piCommand } from "./lib/pi-command.ts";
 import { type PulseExecutionSession } from "./pulse/store.ts";
 import { listSessionMetadata, type ListedSession } from "./lib/session-list-metadata.ts";
@@ -488,6 +489,18 @@ export default async function (pi: ExtensionAPI) {
   // creates its local --no-session helper process. The remote Pi will process
   // resource commands on its own host/runtime.
   if (args[0] === "profile" || args.some((arg) => /^remote:[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(arg))) return;
+  if (args[0] === "services") {
+    try {
+      if (requestedProfile() || (process.env.PI_ACTIVE_PROFILE && process.env.PI_ACTIVE_PROFILE !== "default")) throw new Error(servicesProfileError);
+      const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? "", ".pi", "agent");
+      const { action, rows, failed } = await manageServices(args.slice(1), { agentDir, pulseDir: process.env.PI_PROFILE_ROOT });
+      await writeTable(ResourceTable({ title: `SERVICES${action === "status" ? "" : ` · ${action.toUpperCase()}`}`, headers: ["SERVICE", "STATUS", "DETAILS"], rows }));
+      process.exit(failed ? 1 : 0);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
+  }
   const kind = kindFromArgs(args);
   const action = actionFromArgs(args);
   const packageRequested = packageRequestedFromArgs(args);

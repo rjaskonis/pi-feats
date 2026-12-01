@@ -3,7 +3,7 @@ import { piCommand } from "./pi-command.ts";
 
 const profileManagementActions = new Set(["add", "create", "delete", "list", "open", "remove", "resume"]);
 const profileResourceCommands = new Set(["extensions", "packages", "sessions", "skills", "tools"]);
-const topLevelCliCommands = new Set(["api", "console", "guardrails", "pulse", "ssh", "tools", "skills", "extensions", "packages", "sessions"]);
+const topLevelCliCommands = new Set(["api", "console", "guardrails", "pulse", "ssh", "tools", "skills", "extensions", "packages", "sessions", "services"]);
 
 /** Remove the Pi TUI override before an extension dispatches positional CLI arguments. */
 export function withoutTuiModeArgs(raw: string[]): string[] {
@@ -31,7 +31,7 @@ function profileCommandIsNonInteractive(args: string[]): boolean {
   if (!action) return false;
   if (profileManagementActions.has(action.toLowerCase())) return true;
   return !profileManagementActions.has(action.toLowerCase()) && Boolean(args[2]) && (
-    profileResourceCommands.has(args[2]) || ["api", "console", "guardrails", "pulse", "ssh"].includes(args[2])
+    profileResourceCommands.has(args[2]) || ["api", "console", "guardrails", "pulse", "ssh", "services"].includes(args[2])
   );
 }
 

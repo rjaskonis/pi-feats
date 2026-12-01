@@ -467,6 +467,12 @@ pi guardrails validate
 pi guardrails disable sensitive-output
 pi guardrails enable sensitive-output
 
+# Operate the API, Console, and Pulse together from the default runtime
+pi services status
+pi services start
+pi services restart
+pi services stop
+
 # Operate the persistent scheduler
 pi pulse start
 pi pulse status
@@ -487,6 +493,8 @@ pi console status
 pi console restart
 pi console stop
 ```
+
+`pi services status` (or just `pi services`) reports local process state and, when applicable, the listening address; it is not an HTTP health check. `restart` stops Console, Pulse, and API in that order, then starts API, Pulse, and Console. Lifecycle commands continue if one service fails and return a nonzero exit code with a per-service result. Services belong to the default runtime, not to a named profile.
 
 ### Remote operation
 
