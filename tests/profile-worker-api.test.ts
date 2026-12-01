@@ -41,7 +41,9 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
     const frame = (delta: unknown, finish_reason: unknown, usage?: unknown) => res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}) })}\n\n`);
     const messages = JSON.stringify(body.messages);
     if (!body.messages.some((message: any) => message.role === "tool") && /READ_(OWN|NEIGHBOR|SKILL)_PROBE/.test(messages)) {
-      frame({ role: "assistant", content: "Reading", tool_calls: [{ index: 0, id: "probe_read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: messages.includes("READ_SKILL_PROBE") ? skillFile : messages.includes("READ_OWN_PROBE") ? ownFile : neighborFile }) } }] }, null);
+      const tools = [{ index: 0, id: "probe_read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: messages.includes("READ_SKILL_PROBE") ? skillFile : messages.includes("READ_OWN_PROBE") ? ownFile : neighborFile }) } }];
+      if (messages.includes("BASH_PREVIEW_PROBE")) tools.push({ index: 1, id: "probe_bash", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf PRIVATE_BASH_OUTPUT_MARKER; exit 7", timeout: 5 }) } });
+      frame({ role: "assistant", content: "Reading", tool_calls: tools }, null);
       frame({}, "tool_calls", { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }); res.end("data: [DONE]\n\n"); return;
     }
     frame({ role: "assistant", content: messages.includes("EMPTY_RESPONSE_MARKER") ? "" : "Fixture answer" }, null);
@@ -93,7 +95,7 @@ export default function(pi) {
   await writeFile(join(root, "settings.json"), JSON.stringify(settings));
   await writeFile(join(root, ".env"), "PI_API_WORKER_IDLE_TIMEOUT_SECONDS=1\n");
   await writeFile(join(root, "api-server.json"), JSON.stringify({ host: "127.0.0.1", port: 0, apiToken: "fixture-token", workerLauncher: process.env.PI_OPENAI_TEST_WORKER_LAUNCHER }));
-  await writeFile(join(profile, "settings.json"), JSON.stringify({ ...settings, extensions: undefined, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["read"], enabledProfileSkills: ["*"], skillSources: { profile: true } } }));
+  await writeFile(join(profile, "settings.json"), JSON.stringify({ ...settings, extensions: undefined, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["read", "bash"], enabledProfileSkills: ["*"], skillSources: { profile: true } } }));
   await writeFile(join(root, "models.json"), JSON.stringify({ providers: { fixture: { api: "openai-completions", apiKey: "local-only", baseUrl: `http://127.0.0.1:${port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 }] } } }));
   const child = spawn(process.execPath, [resolve("tests/fixtures/profile-api.mjs"), root, cli!], { stdio: ["ignore", "pipe", "pipe", "ipc"], env: { ...process.env, PI_COMPUTER_USE_LINUX_HELPER_PATH: "BASE_HELPER_FIXTURE" } });
   let diagnostics = ""; child.stdout.on("data", (chunk) => { diagnostics += chunk; }); child.stderr.on("data", (chunk) => { diagnostics += chunk; });
@@ -146,8 +148,16 @@ export default function(pi) {
   assert.equal(apiCalls[0].outcome, "success");
   assert.equal(apiCalls[2].id, coldId);
   if (process.env.PI_OPENAI_TEST_NONO === "1") {
-    await post("/v1/responses", { model: "support", input: "READ_OWN_PROBE" });
+    const toolsResponse = await post("/v1/responses", { model: "support", input: "READ_OWN_PROBE BASH_PREVIEW_PROBE" });
     assert.ok(wire().includes("OWN_WORKSPACE_DATA")); assert.equal(pid(), firstPid);
+    assert.match(wire(), /PRIVATE_BASH_OUTPUT_MARKER/);
+    const toolLog = await fetch(`http://127.0.0.1:${address.port}/api/openai-api-logs/calls/${toolsResponse.id}`, { headers: { authorization: "Bearer fixture-token" } }).then((res) => res.json());
+    const toolActivity = toolLog.stages.find((stage: any) => stage.id === "execution").activity;
+    const bash = toolActivity.events.find((event: any) => event.name === "bash");
+    assert.equal(bash.status, "failed");
+    assert.deepEqual(bash.arguments.requested, { fields: { timeout: 5 }, omitted: true });
+    assert.equal(bash.result.fields.exitCode, 7);
+    assert.doesNotMatch(JSON.stringify(toolActivity), /OWN_WORKSPACE_DATA|PRIVATE_BASH_OUTPUT_MARKER/);
     await post("/v1/responses", { model: "support", input: "READ_NEIGHBOR_PROBE" });
     assert.ok(!wire().includes("NEIGHBOR_WORKSPACE_SECRET")); assert.match(wire(), /EACCES|denied|not permitted|restricted|sandbox/i); assert.equal(pid(), firstPid);
   }
@@ -178,7 +188,9 @@ export default function(pi) {
   assert.deepEqual(activity?.availableSkills, ["trace-fixture"]);
   assert.deepEqual(activity?.events.map(({ kind }: any) => kind), ["tool", "skill-read"]);
   assert.equal(activity.events[0].status, "completed");
-  assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_SKILL_CONTENT_MARKER|SKILL\.md/);
+  assert.deepEqual(activity.events[0].arguments, { requested: { fields: { path: skillFile } } });
+  assert.deepEqual(activity.events[0].result, { omitted: true, fields: { contentType: "text" } });
+  assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_SKILL_CONTENT_MARKER/);
   assert.deepEqual(await readdir(join(profile, "sessions"), { recursive: true }), beforeStateless);
   await new Promise((resolve) => setTimeout(resolve, 1300));
   const restartStart = performance.now();

@@ -91,7 +91,26 @@ Request body:
 
 In Pi Console, open **Applications → Logs** or **Compatible API Calls**, select a call, then choose **View agent activity** at the end of its Workflow. The dialog shows a copyable JSON trace for that request, including Pi tool outcomes, the loaded skill catalog, and observable skill reads. A loaded skill is not evidence that the agent consulted it. For client tools on `/v1/responses`, the trace distinguishes a tool requested from the client from a result accepted in a later call.
 
-Activity follows the existing call-detail retention. It is bounded and does not include tool arguments, tool results, skill content, or model reasoning. Traces are not added to inference responses or streams. Calls made before activity capture was available do not gain a trace retroactively.
+Tool events include bounded previews. `arguments.requested` records the arguments observed before validation and tool hooks, not necessarily the effective arguments. `result` summarizes the final result delivered to the agent, which can be a runtime rejection rather than an executed tool's output. By default, `read` shows the requested path and read metadata, and `bash` shows the requested timeout and exit code when available. Raw commands, file contents, and terminal output are not captured by default. Client-tool previews distinguish `arguments.sent` from the result received on a later call.
+
+To enable text previews for a controlled diagnostic, add an explicit allowlist to the selected profile's `settings.json`:
+
+```json
+{
+  "profile": {
+    "agentActivity": {
+      "diagnostics": {
+        "bash": { "arguments": ["command"], "result": ["output"] },
+        "client:view_file": { "arguments": ["file_id"], "result": ["text"] }
+      }
+    }
+  }
+}
+```
+
+For `read`, the opt-in result field is `text`; for `bash`, `output` is combined terminal output. Other Pi tools can allowlist scalar fields from their structured result. The trace marks omissions, masking, and truncation. Binary data, attachment bodies, credential fields, and recognizable secrets are excluded or masked. Free-form text can still contain sensitive values with no recognizable format: enable it only for controlled inputs and outputs, then remove the allowlist to stop new text captures.
+
+Activity follows the existing call-detail retention. The diagnostics policy affects the activity trace, not existing request and response snapshots. Traces are not added to inference responses or streams. Older calls do not gain the new fields retroactively.
 
 ## Application Direct Mode
 

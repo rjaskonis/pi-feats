@@ -18,7 +18,8 @@ for (const resident of [false, true]) for (const mode of ["parallel", "sequentia
   await mkdir(profile, { recursive: true }); t.after(() => rm(root, { recursive: true, force: true }));
   const wireTool = mode === "collision" ? "internal_once" : "view_file";
   const policy = { enabled: true, allowedTools: [wireTool], timeoutMs: 30000 };
-  const settings = { defaultProvider: "fixture", defaultModel: "fixture", defaultThinkingLevel: "off", transport: "sse", retry: { enabled: false }, compaction: { enabled: false }, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["internal_once"], clientTools: policy } };
+  const diagnostics = mode === "sequential";
+  const settings = { defaultProvider: "fixture", defaultModel: "fixture", defaultThinkingLevel: "off", transport: "sse", retry: { enabled: false }, compaction: { enabled: false }, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["internal_once"], clientTools: policy, ...(diagnostics ? { agentActivity: { diagnostics: { [`client:${wireTool}`]: { arguments: ["file_id"], result: ["text"] } } } } : {}) } };
   await writeFile(join(profile, "settings.json"), JSON.stringify(settings));
   await writeFile(join(profile, "SOUL.md"), "Preserve the profile policy. Never expose internal tool output.");
   const fixture = join(root, "fixture.ts");
@@ -106,15 +107,24 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
     const activity = activities.get(result.id);
     assert.ok(activity);
     const clientEvents = activity.events.filter((event) => event.kind === "client-tool");
-    assert.deepEqual(clientEvents.filter((event) => event.status === "requested").map((event) => event.id), clientCalls.map((call: any) => call.call_id));
+    const requests = clientEvents.filter((event) => event.status === "requested");
+    assert.deepEqual(requests.map((event) => event.id), clientCalls.map((call: any) => call.call_id));
+    for (const [index, event] of requests.entries()) {
+      if (diagnostics) assert.equal(event.arguments?.sent.fields?.file_id, JSON.parse(clientCalls[index].arguments).file_id);
+      else assert.deepEqual(event.arguments?.sent, { omitted: true });
+    }
     for (const event of clientEvents.filter((event) => event.status === "result-received")) {
       assert.ok(issuedIn.has(event.id));
       assert.equal(event.requestedIn, issuedIn.get(event.id));
       assert.equal(event.failed ?? false, mode === "failed");
+      if (diagnostics) assert.match(String(event.result?.fields?.text), /Document token doc_[12]/);
+      else assert.deepEqual(event.result, { omitted: true });
       issuedIn.delete(event.id);
     }
     for (const call of clientCalls) issuedIn.set(call.call_id, result.id);
-    assert.doesNotMatch(JSON.stringify(activity), /client__|Document token|CLIENT_FILE_ERROR|PRIVATE_INTERNAL_VALUE/);
+    const serialized = JSON.stringify(activity);
+    assert.doesNotMatch(serialized, /client__|data:image|CLIENT_FILE_ERROR|PRIVATE_INTERNAL_VALUE/);
+    if (!diagnostics) assert.doesNotMatch(serialized, /Document token/);
     if (!clientCalls.length) {
       assert.equal(issuedIn.size, 0);
       assert.equal(result.output.filter((item: any) => item.type === "message").map((item: any) => item.content.map((part: any) => part.text).join("")).join("").trim(), mode === "blocked" ? "Profile denied delegated tools" : mode === "truncated" ? "Truncated calls were not executed" : mode === "failed" ? "Client file failed safely" : "Verified both client documents");

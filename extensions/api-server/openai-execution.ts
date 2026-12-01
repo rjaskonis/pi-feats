@@ -10,6 +10,7 @@ import { initializeWorkerInfrastructure } from "./worker-infrastructure.ts";
 import { latencyMs, observeModelLatency, type WorkerLatency } from "./latency-trace.ts";
 import { OPENAI_BODY_BYTES, OPENAI_ATTACHMENT_BYTES, OPENAI_TEXT_CHARACTERS } from "../lib/openai-limits.ts";
 import { CompatibilityError, type CompletionRequest, type CompletionResult, type ExecutionEvent, type TokenUsage } from "./openai-contract.ts";
+import { ToolPreviewBudget, toolActivityPolicy, toolArgumentPreview, toolResultPreview } from "./tool-activity-preview.ts";
 
 export const WORKER_EVENT_PREFIX = "PI_OPENAI_EVENT:";
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -247,7 +248,9 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
     if (resident || hooks?.clientToolPrefix) {
       const skills = loader.getSkills().skills;
       const skillPaths = new Map(skills.map((skill) => [resolve(skill.filePath), skill.name]));
-      const forwarded = new Map<string, string | undefined>();
+      const policy = toolActivityPolicy(settingsManager.getGlobalSettings());
+      const previews = new ToolPreviewBudget();
+      const forwarded = new Map<string, { skill?: string; requestedPath?: string }>();
       let toolStarts = 0;
       let capped = false;
       const activity = (event: Record<string, unknown>) => {
@@ -262,18 +265,23 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
           if (!capped) { activity({ type: "activity_truncated" }); capped = true; }
           return;
         }
-        let skillRead: string | undefined;
+        const metadata = { type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId };
         if (event.type === "tool_execution_start") {
           const path = event.toolName === "read" ? (event.args as { path?: unknown } | undefined)?.path : undefined;
           const normalized = typeof path === "string" ? path.replace(/^@/, "").replace(/^~\//, `${process.env.HOME ?? "~"}/`) : undefined;
-          forwarded.set(event.toolCallId, normalized && skillPaths.get(resolve(cwd, normalized)));
+          forwarded.set(event.toolCallId, { skill: normalized && skillPaths.get(resolve(cwd, normalized)) || undefined, requestedPath: normalized });
+          // The SDK emits this before validation and tool hooks. These are requested, not effective arguments.
+          let preview;
+          try { preview = previews.accept(toolArgumentPreview(event.toolName, event.args, policy)); } catch { /* Keep lifecycle metadata. */ }
+          activity({ ...metadata, argumentPreview: preview });
         } else {
-          if (!forwarded.has(event.toolCallId)) return;
-          skillRead = forwarded.get(event.toolCallId);
+          const started = forwarded.get(event.toolCallId);
+          if (!started) return;
           forwarded.delete(event.toolCallId);
+          let preview;
+          try { preview = previews.accept(toolResultPreview(event.toolName, event.result, policy, started.requestedPath)); } catch { /* Keep lifecycle metadata. */ }
+          activity({ ...metadata, isError: event.isError, skillRead: started.skill, resultPreview: preview });
         }
-        activity({ type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId,
-          ...(event.type === "tool_execution_end" ? { isError: event.isError, ...(skillRead ? { skillRead } : {}) } : {}) });
       });
     }
     const metrics: WorkerLatency | undefined = traceLatency ? { workerPid: process.pid, agentInitMs: latencyMs(performance.now() - initStart) } : undefined;

@@ -5,6 +5,7 @@ import { attachmentFailures, attachmentError, profileModelFailure, providerFailu
 import { WORKER_EVENT_PREFIX } from "./openai-execution.ts";
 import { OPENAI_BODY_BYTES } from "../lib/openai-limits.ts";
 import type { AgentActivitySink } from "../lib/agent-activity-types.ts";
+import { clientResultPreview, toolActivityPolicy, toolArgumentPreview, type ToolActivityPolicy } from "./tool-activity-preview.ts";
 import { CLIENT_LIMITS, acceptedClientTools, clientError, clientToolPolicy, clientOutputFingerprint, ensureInitialClientRequest, fingerprint, normalizeClientRequest, policyFingerprint, validateClientArguments, type ClientCall, type ClientLeg, type ClientRequest, type ClientOutput, type ClientToolPolicy } from "./openai-client-contract.ts";
 
 export type ClientLaunch = { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv };
@@ -36,7 +37,7 @@ function safeFailure(code: unknown): CompatibilityError {
   return value ? clientError(String(code), value[1], value[0]) : clientError("client_tool_execution_failed", "Pi client-tool execution failed.", 502);
 }
 function securityVersion(settings: any): string {
-  return fingerprint({ policy: clientToolPolicy(settings), provider: settings?.defaultProvider, model: settings?.defaultModel, images: settings?.images, sandbox: settings?.sandbox, tools: settings?.profile?.enabledTools });
+  return fingerprint({ policy: clientToolPolicy(settings), provider: settings?.defaultProvider, model: settings?.defaultModel, images: settings?.images, sandbox: settings?.sandbox, tools: settings?.profile?.enabledTools, diagnostics: [...toolActivityPolicy(settings)] });
 }
 
 class ClientActor {
@@ -67,8 +68,10 @@ class ClientActor {
   private notify: (actor: ClientActor, calls: ClientCall[]) => void;
   private removed: (actor: ClientActor) => void;
   private refreshed: () => Promise<string>;
-  constructor(initial: ClientRequest, policy: ClientToolPolicy, version: string, launch: ClientLaunch | ChildProcessWithoutNullStreams, notify: (actor: ClientActor, calls: ClientCall[]) => void, removed: (actor: ClientActor) => void, refreshed: () => Promise<string>) {
+  private readonly previewPolicy: ToolActivityPolicy;
+  constructor(initial: ClientRequest, policy: ClientToolPolicy, version: string, launch: ClientLaunch | ChildProcessWithoutNullStreams, notify: (actor: ClientActor, calls: ClientCall[]) => void, removed: (actor: ClientActor) => void, refreshed: () => Promise<string>, previewPolicy: ToolActivityPolicy) {
     this.initial = initial; this.policy = policy; this.notify = notify; this.removed = removed; this.refreshed = refreshed;
+    this.previewPolicy = previewPolicy;
     this.version = version;
     this.child = "stdin" in launch ? launch : spawn(launch.command, launch.args, { cwd: launch.cwd, env: { ...launch.env, PI_OPENAI_CLIENT_TOOLS_WORKER: "1" }, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
     this.child.stderr.resume(); this.child.stdin.on("error", () => this.cancel());
@@ -180,8 +183,13 @@ class ClientActor {
       if (this.skills) recordActivity(waiter.activity, this.skills);
       for (const output of this.proposedOutputs ?? []) {
         this.completedOutputs.set(output.call_id, clientOutputFingerprint(output));
-        recordActivity(waiter.activity, { type: "client_tool_result", toolCallId: output.call_id,
-          toolName: this.issued.get(output.call_id)?.name, requestedIn: this.requestedIn.get(output.call_id), failed: output.failed });
+        const name = this.issued.get(output.call_id)?.name;
+        if (waiter.activity && name) {
+          let resultPreview;
+          try { resultPreview = clientResultPreview(name, output.text, this.previewPolicy); } catch { /* Diagnostics are best effort. */ }
+          recordActivity(waiter.activity, { type: "client_tool_result", toolCallId: output.call_id,
+            toolName: name, requestedIn: this.requestedIn.get(output.call_id), failed: output.failed, resultPreview });
+        }
       }
       for (const event of this.heldActivity) recordActivity(waiter.activity, event);
       if (this.heldTruncated) recordActivity(waiter.activity, { type: "activity_truncated" });
@@ -196,8 +204,11 @@ class ClientActor {
     } else if (value.type === "yield") {
       const leg = this.validateLeg(value, true); this.state = "waiting"; this.lease(); this.notify(this, leg.calls);
       for (const call of leg.calls) {
-        if (waiter.activity) this.requestedIn.set(call.call_id, waiter.activity.requestId);
-        recordActivity(waiter.activity, { type: "client_tool_requested", toolCallId: call.call_id, toolName: call.name });
+        if (!waiter.activity) continue;
+        this.requestedIn.set(call.call_id, waiter.activity.requestId);
+        let argumentPreview;
+        try { argumentPreview = toolArgumentPreview(`client:${call.name}`, JSON.parse(call.arguments), this.previewPolicy); } catch { /* Diagnostics are best effort. */ }
+        recordActivity(waiter.activity, { type: "client_tool_requested", toolCallId: call.call_id, toolName: call.name, argumentPreview });
       }
       recordActivity(waiter.activity, { type: "client_yield" });
       this.heldActivity = [...this.runningTools.values()];
@@ -289,7 +300,7 @@ export class ClientToolsRuntime {
       const current = await this.options.settings(input.request.profile);
       if (securityVersion(current) !== version || policyFingerprint(clientToolPolicy(current)) !== policyFingerprint(policy)) throw clientError("client_tool_policy_changed", "The profile client-tool policy changed.", 409);
       return securityVersion(current);
-    });
+    }, toolActivityPolicy(settings));
     this.actors.add(actor); this.watch();
     return actor.start(emit, signal, activity);
   }

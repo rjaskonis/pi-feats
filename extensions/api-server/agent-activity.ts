@@ -1,4 +1,5 @@
 import type { AgentActivity, AgentActivityEvent, AgentActivitySink } from "../lib/agent-activity-types.ts";
+import { ToolPreviewBudget } from "./tool-activity-preview.ts";
 
 const limit = 128;
 const label = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 160 ? value : undefined;
@@ -8,6 +9,7 @@ export class AgentActivityCapture {
   private value?: AgentActivity;
   private readonly running = new Map<string, { item: Extract<AgentActivityEvent, { kind: "tool" }>; started: number }>();
   private closed = false;
+  private readonly previews = new ToolPreviewBudget();
 
   private add(item: AgentActivityEvent): boolean {
     const value = this.value ??= { events: [], truncated: false };
@@ -33,7 +35,8 @@ export class AgentActivityCapture {
     } else if (event.type === "tool_execution_start") {
       const id = label(event.toolCallId), name = label(event.toolName), parentId = label(event.parentToolCallId), startedIn = label(event.startedIn);
       if (!id || !name || this.running.has(id)) return;
-      const item = { kind: "tool", id, name, at, ...(parentId ? { parentId } : {}), ...(startedIn ? { startedIn } : {}), status: "running" } as const;
+      const requested = this.previews.accept(event.argumentPreview);
+      const item = { kind: "tool", id, name, at, ...(parentId ? { parentId } : {}), ...(startedIn ? { startedIn } : {}), status: "running", ...(requested ? { arguments: { requested } } : {}) } as const;
       if (this.add(item)) this.running.set(id, { item, started: performance.now() });
     } else if (event.type === "tool_execution_end") {
       const id = label(event.toolCallId), entry = id && this.running.get(id);
@@ -41,12 +44,17 @@ export class AgentActivityCapture {
       this.running.delete(id);
       entry.item.status = event.isError === true ? "failed" : "completed";
       entry.item.durationMs = Math.round(performance.now() - entry.started);
+      const result = this.previews.accept(event.resultPreview);
+      if (result) entry.item.result = result;
       const skill = label(event.skillRead);
       if (skill && entry.item.status === "completed") this.add({ kind: "skill-read", at, name: skill, toolCallId: id });
     } else if (event.type === "client_tool_requested" || event.type === "client_tool_result") {
       const id = label(event.toolCallId), name = label(event.toolName), requestedIn = label(event.requestedIn);
       if (!id || !name) return;
-      this.add({ kind: "client-tool", id, name, at, status: event.type === "client_tool_requested" ? "requested" : "result-received", ...(requestedIn ? { requestedIn } : {}), ...(event.failed === true ? { failed: true } : {}) });
+      const status = event.type === "client_tool_requested" ? "requested" : "result-received";
+      const sent = status === "requested" ? this.previews.accept(event.argumentPreview) : undefined;
+      const result = status === "result-received" ? this.previews.accept(event.resultPreview) : undefined;
+      this.add({ kind: "client-tool", id, name, at, status, ...(requestedIn ? { requestedIn } : {}), ...(event.failed === true ? { failed: true } : {}), ...(sent ? { arguments: { sent } } : {}), ...(result ? { result } : {}) });
     }
   };
 
