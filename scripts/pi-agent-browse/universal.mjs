@@ -7,9 +7,14 @@ export function universal({ read, write, replace }) {
   install('connections.ts', 'src/shared/pi-connections.ts');
   install('connections-page.ts', 'src/status/pi-connections-page.ts');
   install('connections.css', 'src/status/pi-connections.css');
+  install('console-theme.css', 'src/status/pi-console-theme.css');
+  install('preferences-theme.css', 'src/status/pi-preferences-theme.css');
   write('preferences.html', read('settings.html').replace('Settings · browse', 'Preferences · Pi Agent Browse'));
   const preferences = 'src/status/settings.tsx';
   replace(preferences, 'import { RelayForm } from "./relay-form"\n', '');
+  replace(preferences, 'import { applyColorScheme, Brand', 'import { Brand');
+  replace(preferences, 'import "./settings.css"', 'import "./settings.css"\nimport "./pi-preferences-theme.css"');
+  replace(preferences, 'applyColorScheme()', 'document.documentElement.dataset.colorScheme = "light"');
   replace(preferences, 'chrome.runtime.getURL("onboarding.html")}>\n            Setup guide', 'chrome.runtime.getURL("settings.html")}>\n            Connections');
   replace(preferences, 'relay address, pairing code, diagnostics', 'tab cleanup and diagnostics');
   const oldPreferences = read(preferences);

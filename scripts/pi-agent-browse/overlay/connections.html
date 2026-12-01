@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <title>Connections · Pi Agent Browse</title>
 </head>
 <body>
@@ -36,8 +36,8 @@
       <p id="edit-help"></p>
       <div id="server-fields">
         <label for="address">Pi address</label>
-        <input id="address" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="localhost or https://pi.example.com" maxlength="1024">
-        <small>Paste the address Pi shows with the pairing code.</small>
+        <input id="address" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="wss://pi.example.com/api/browser/connect" aria-describedby="address-hint" maxlength="1024">
+        <small id="address-hint">Paste the full WebSocket address shown with your pairing code. Local addresses start with <code>ws://</code>; remote addresses start with <code>wss://</code>.</small>
         <label for="pair-code">Pairing code</label>
         <input id="pair-code" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" maxlength="14">
       </div>

@@ -151,11 +151,28 @@ test("one Chrome installation pairs local and WSS destinations and switches with
     await assert.rejects(browserAction(a.broker, "default", { action: "snapshot", tabId: owned.tabId }), /not owned/);
     await add(b, "default", "Server B");
     await activeUI("Server B");
-    if (process.env.PI_BROWSE_TEST_SCREENSHOT) {
-      await cdp("Emulation.setDeviceMetricsOverride", { width: 840, height: 660, mobile: false, deviceScaleFactor: 1 });
+    const screenshotPath = process.env.PI_BROWSE_TEST_SCREENSHOT;
+    const capture = async (suffix: string) => {
+      if (!screenshotPath) return;
       const { data } = await cdp<{ data: string }>("Page.captureScreenshot", { format: "png" });
-      await writeFile(process.env.PI_BROWSE_TEST_SCREENSHOT, Buffer.from(data, "base64"));
-    }
+      await writeFile(suffix ? `${screenshotPath.replace(/\.png$/, "")}-${suffix}.png` : screenshotPath, Buffer.from(data, "base64"));
+    };
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 840, height: 720, mobile: false, deviceScaleFactor: 1 });
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    const background = () => evaluate("getComputedStyle(document.body).backgroundColor");
+    assert.equal(await background(), "rgb(248, 250, 252)");
+    await capture("");
+    await click("#add");
+    assert.equal(await evaluate("document.querySelector('#address').placeholder"), "wss://pi.example.com/api/browser/connect");
+    await capture("add");
+    await click("#cancel");
+    await click("#preferences");
+    await show("Browser preferences");
+    assert.equal(await background(), "rgb(248, 250, 252)");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.settings .card')).backgroundColor"), "rgb(255, 255, 255)");
+    await capture("preferences");
+    await evaluate("location.href = chrome.runtime.getURL('settings.html')");
+    await activeUI("Server B");
     assert.ok(connected(b, "default"));
     assert.equal(connected(a, "default"), false);
     await activate("Support A");

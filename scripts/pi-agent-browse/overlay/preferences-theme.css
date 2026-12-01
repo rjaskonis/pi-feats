@@ -1,0 +1,33 @@
+@import "./pi-console-theme.css";
+
+/* Override the upstream component tokens on this page without replacing its controls. */
+:root[data-color-scheme="light"] {
+  --font-family-sans: var(--console-font);
+  --v2-background-bg-base: var(--bg);
+  --v2-background-bg-layer-01: var(--surface);
+  --v2-background-bg-layer-02: #f4f4f5;
+  --v2-background-bg-deep: #f4f4f5;
+  --v2-background-bg-button-neutral: var(--surface);
+  --v2-text-text-base: var(--text);
+  --v2-text-text-muted: var(--muted);
+  --v2-text-text-faint: #71717a;
+  --v2-text-text-accent: var(--accent);
+  --v2-text-text-accent-hover: var(--accent-hover);
+  --v2-border-border-base: var(--border);
+  --v2-border-border-muted: var(--border);
+  --v2-border-border-strong: var(--field-border);
+  --v2-border-border-focus: var(--focus);
+  --v2-overlay-simple-overlay-hover: #f4f4f5;
+}
+
+html body { background: var(--bg); color: var(--text); font-family: var(--console-font); }
+.settings .card { border-radius: 12px; box-shadow: 0 1px 2px #18181b0d; }
+.settings .card-head h1 { font-size: 22px; font-weight: 600; }
+.settings [data-component="button"][data-variant="primary"] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.settings [data-component="button"][data-variant="primary"]:hover { background: var(--accent-hover); }
+.settings [data-component="button"][data-variant="neutral"] { background: var(--surface); color: var(--text); }
+.settings [data-component="button"][data-variant="neutral"]:hover { background: #f4f4f5; }
+.settings [data-slot="segmented-control-label"][data-checked] { color: var(--accent); }

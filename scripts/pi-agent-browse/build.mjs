@@ -28,7 +28,7 @@ try {
   rmSync(archive);
   brand(source);
   const icon = join(source, 'public/icons/logo.svg');
-  writeFileSync(icon, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect x="4" y="4" width="120" height="120" rx="25" fill="#153f46"/><path d="M26 47h76v12H87v35H74V59H54v35H41V59H26z" fill="#9af5d0"/></svg>\n');
+  writeFileSync(icon, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect x="4" y="4" width="120" height="120" rx="25" fill="#406889"/><path d="M26 47h76v12H87v35H74V59H54v35H41V59H26z" fill="#fff"/></svg>\n');
   for (const size of [16, 32, 48, 128]) {
     run(process.env.IMAGEMAGICK || 'convert', [icon, '-resize', `${size}x${size}`, join(source, `public/icons/icon-${size}.png`)]);
   }

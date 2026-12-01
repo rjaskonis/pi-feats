@@ -21,7 +21,7 @@ export function brand(root) {
   };
   const manifest = JSON.parse(read('public/manifest.json'));
   manifest.name = name;
-  manifest.version_name = `${manifest.version}-pi.6`;
+  manifest.version_name = `${manifest.version}-pi.7`;
   manifest.description = 'Manage which Pi agent can work in background Chrome tabs.';
   manifest.action.default_title = name;
   manifest.action.default_popup = 'popup.html';

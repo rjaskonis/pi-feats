@@ -1,0 +1,20 @@
+/* Match the Console WebUI's light shell, zinc surfaces and blue buttons. */
+:root {
+  color-scheme: light;
+  --bg: #f8fafc;
+  --surface: #fff;
+  --text: #18181b;
+  --muted: #52525b;
+  --border: #e4e4e7;
+  --field-border: #d4d4d8;
+  --accent: #406889;
+  --accent-hover: #365a78;
+  --accent-text: #fff;
+  --active: #eff6fc;
+  --active-border: #d4e4f0;
+  --success: #065f46;
+  --success-bg: #d1fae5;
+  --error: #b91c1c;
+  --focus: #406889;
+  --console-font: Arial, sans-serif;
+}
