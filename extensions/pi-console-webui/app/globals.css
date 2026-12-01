@@ -30,6 +30,8 @@ select, select option { background-color: #ffffff !important; }
 .handler-test-logs { margin: 1rem 0 0; min-height: 7rem; overflow: auto; border: 1px solid #d4d4d8; border-radius: .5rem; background: #ffffff !important; color: #18181b !important; padding: 1rem; font-size: .75rem; line-height: 1.5; white-space: pre-wrap; }
 .json-view .cm-editor { max-height: 320px; overflow: auto; background: #fff; font-size: .75rem; }
 .json-view .cm-scroller { overflow: auto; }
+.json-view-expanded .cm-editor { max-height: none; }
+.json-view-expanded .cm-scroller { overflow: visible; }
 .json-view .cm-gutters { display: none; }
 .json-view .cm-content { padding: .75rem; }
 .json-view .cm-activeLine, .json-view .cm-activeLineGutter { background-color: transparent !important; }
