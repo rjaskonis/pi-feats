@@ -1,6 +1,7 @@
 /** OpenAI-compatible HTTP endpoints; protocol framing is independent of Pi execution. */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { OpenAICallCapture } from "./openai-call-capture.ts";
+import type { AgentActivitySink } from "../lib/agent-activity-types.ts";
 import type { CallStage, OpenAICallDetail, OpenAICallLog } from "../lib/openai-call-log-types.ts";
 import { randomUUID } from "node:crypto";
 import { handleClientToolResponse } from "./openai-client-routes.ts";
@@ -14,7 +15,7 @@ export type CompatibilityBackend = {
   authorized(authorization: string | undefined): boolean;
   profiles(): Promise<Array<{ name: string }>>;
   validateProfile(profile: string): Promise<void>;
-  execute(request: CompletionRequest, emit: (event: ExecutionEvent) => Promise<void>, signal: AbortSignal, trace?: LatencyTrace): Promise<CompletionResult>;
+  execute(request: CompletionRequest, emit: (event: ExecutionEvent) => Promise<void>, signal: AbortSignal, trace?: LatencyTrace, onActivity?: AgentActivitySink): Promise<CompletionResult>;
   logLatency?(record: LatencyRecord): void;
   logCall?(record: OpenAICallLog, stages: CallStage[]): void;
   updateCall?(detail: OpenAICallDetail): void;
@@ -136,7 +137,7 @@ export function registerCompatibilityRoutes(server: FastifyInstance, backend: Co
           controller.signal.throwIfAborted();
           await backend.validateProfile(input.profile);
           call?.stage("execution");
-          const result = await backend.execute(input, emit, controller.signal, trace);
+          const result = await backend.execute(input, emit, controller.signal, trace, call?.activity.record);
           const chatResponse = () => ({ id, object: "chat.completion", created, model: input.profile, choices: [{ index: 0, message: { role: "assistant", content: result.text, refusal: null }, logprobs: null, finish_reason: result.finishReason }] });
           const resultItem = () => outputMessage(itemId, result.text, result.finishReason === "length" ? "incomplete" : "completed");
           if (!input.stream) {

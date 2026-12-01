@@ -1,6 +1,7 @@
 /** Shared ephemeral Pi execution, with a structured subprocess event channel. */
 import type { AgentSession, AgentSessionEvent, ModelRuntime as ModelRuntimeType, SessionManager as SessionManagerType, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { prepareAttachments, extractPreparedDocuments } from "./openai-attachments.ts";
 import { CODEX_FILE_API, canAttemptVisualInput, hasNativePdfInput, installCodexFileBridge, type CodexFileBridge } from "./openai-codex-files.ts";
@@ -118,6 +119,7 @@ export async function executeSession(session: AgentSession, request: CompletionR
 }
 
 export type CompatibilityWorkerHooks = {
+  clientToolPrefix?: string;
   readRequest(signal: AbortSignal): Promise<CompletionRequest>;
   write(frame: unknown): void;
   factory: ExtensionFactory;
@@ -242,7 +244,38 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
     await session.bindExtensions({ mode: "rpc", onError: () => { if (resident) resident.retire = true; process.stderr.write("OpenAI worker extension failed.\n"); } });
     if (request.messages.some((message) => message.documents?.length) || (session.model?.api === CODEX_FILE_API && (hooks || request.messages.some((message) => message.images?.length)))) nativeFiles = installCodexFileBridge(session, request, controller.signal, { toolImages: !!hooks });
     if (hooks) await hooks.started(session, request, host ?? await import("@earendil-works/pi-coding-agent"));
-    if (resident?.event) session.subscribe(resident.event);
+    if (resident || hooks?.clientToolPrefix) {
+      const skills = loader.getSkills().skills;
+      const skillPaths = new Map(skills.map((skill) => [resolve(skill.filePath), skill.name]));
+      const forwarded = new Map<string, string | undefined>();
+      let toolStarts = 0;
+      let capped = false;
+      const activity = (event: Record<string, unknown>) => {
+        try { write({ type: "activity", event }); } catch { /* Diagnostics are best effort. */ }
+      };
+      activity({ type: "skills_available", names: skills.slice(0, 128).map((skill) => skill.name.slice(0, 160)), truncated: skills.length > 128 });
+      session.subscribe((event) => {
+        resident?.event?.(event);
+        if (event.type !== "tool_execution_start" && event.type !== "tool_execution_end") return;
+        if (hooks?.clientToolPrefix && event.toolName.startsWith(hooks.clientToolPrefix)) return;
+        if (event.type === "tool_execution_start" && ++toolStarts > 1024) {
+          if (!capped) { activity({ type: "activity_truncated" }); capped = true; }
+          return;
+        }
+        let skillRead: string | undefined;
+        if (event.type === "tool_execution_start") {
+          const path = event.toolName === "read" ? (event.args as { path?: unknown } | undefined)?.path : undefined;
+          const normalized = typeof path === "string" ? path.replace(/^@/, "").replace(/^~\//, `${process.env.HOME ?? "~"}/`) : undefined;
+          forwarded.set(event.toolCallId, normalized && skillPaths.get(resolve(cwd, normalized)));
+        } else {
+          if (!forwarded.has(event.toolCallId)) return;
+          skillRead = forwarded.get(event.toolCallId);
+          forwarded.delete(event.toolCallId);
+        }
+        activity({ type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId,
+          ...(event.type === "tool_execution_end" ? { isError: event.isError, ...(skillRead ? { skillRead } : {}) } : {}) });
+      });
+    }
     const metrics: WorkerLatency | undefined = traceLatency ? { workerPid: process.pid, agentInitMs: latencyMs(performance.now() - initStart) } : undefined;
     const timing = metrics && observeModelLatency(runtime, metrics);
     const sessionStarted = timing ? performance.now() : 0;

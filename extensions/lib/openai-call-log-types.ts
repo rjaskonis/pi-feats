@@ -1,3 +1,5 @@
+import type { AgentActivity } from "./agent-activity-types.ts";
+
 export type OpenAICallLog = {
   id: string;
   receivedAt: string;
@@ -21,6 +23,7 @@ export type CallStage = {
   outcome: OpenAICallSummary["outcome"];
   durationMs: number | null;
   data?: CallSnapshot;
+  activity?: AgentActivity;
 };
 export type OpenAICallDetail = { call: OpenAICallSummary; stages: CallStage[] | null };
 export type OpenAICallLogPage = { calls: OpenAICallSummary[]; next: string | null };

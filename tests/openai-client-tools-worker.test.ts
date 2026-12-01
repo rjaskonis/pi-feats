@@ -84,7 +84,9 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
   const runtime = new ClientToolsRuntime({ settings: async () => JSON.parse(await readFile(join(profile, "settings.json"), "utf8")), launch, ...(resident ? { transport: () => pool.clientTransport("support") } : {}) });
   t.after(() => runtime.close());
   const app = Fastify(); t.after(() => app.close());
-  registerCompatibilityRoutes(app, { clientTools: runtime, authorized: (header) => header === "Bearer fixture", profiles: async () => [{ name: "support" }], validateProfile: async () => {}, execute: async () => { throw new Error("Unexpected legacy execution"); } });
+  const activities = new Map<string, import("../extensions/lib/agent-activity-types.ts").AgentActivity | undefined>();
+  const issuedIn = new Map<string, string>();
+  registerCompatibilityRoutes(app, { clientTools: runtime, authorized: (header) => header === "Bearer fixture", profiles: async () => [{ name: "support" }], validateProfile: async () => {}, execute: async () => { throw new Error("Unexpected legacy execution"); }, logCall: (call, stages) => activities.set(call.id, stages.find((stage) => stage.id === "execution")?.activity) });
   const tools = [{ type: "function", name: wireTool, description: "Read an attached document in the client", parameters: { type: "object", properties: { file_id: { type: "string" } }, required: ["file_id"] } }];
   const input: any[] = [{ role: "user", content: "Read the two attached documents after the internal action" }];
   let totalInput = 0, totalOutput = 0, delegations = 0;
@@ -101,7 +103,20 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
     assert.ok(!response.payload.includes("PRIVATE_INTERNAL_VALUE")); assert.ok(!response.payload.includes('"name":"internal_once"'));
     const result = terminal.response; totalInput += result.usage.input_tokens; totalOutput += result.usage.output_tokens;
     const clientCalls = result.output.filter((item: any) => item.type === "function_call");
+    const activity = activities.get(result.id);
+    assert.ok(activity);
+    const clientEvents = activity.events.filter((event) => event.kind === "client-tool");
+    assert.deepEqual(clientEvents.filter((event) => event.status === "requested").map((event) => event.id), clientCalls.map((call: any) => call.call_id));
+    for (const event of clientEvents.filter((event) => event.status === "result-received")) {
+      assert.ok(issuedIn.has(event.id));
+      assert.equal(event.requestedIn, issuedIn.get(event.id));
+      assert.equal(event.failed ?? false, mode === "failed");
+      issuedIn.delete(event.id);
+    }
+    for (const call of clientCalls) issuedIn.set(call.call_id, result.id);
+    assert.doesNotMatch(JSON.stringify(activity), /client__|Document token|CLIENT_FILE_ERROR|PRIVATE_INTERNAL_VALUE/);
     if (!clientCalls.length) {
+      assert.equal(issuedIn.size, 0);
       assert.equal(result.output.filter((item: any) => item.type === "message").map((item: any) => item.content.map((part: any) => part.text).join("")).join("").trim(), mode === "blocked" ? "Profile denied delegated tools" : mode === "truncated" ? "Truncated calls were not executed" : mode === "failed" ? "Client file failed safely" : "Verified both client documents");
       input.push(...result.output); break;
     }

@@ -5,7 +5,9 @@ import { Copy, Filter, Loader2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/toast";
-import { FlowArrow, JsonView, localDateTime } from "@/components/application-logs";
+import { FlowArrow, localDateTime } from "@/components/application-logs";
+import { JsonView } from "@/components/json-view";
+import { AgentActivityDialog } from "@/components/agent-activity-dialog";
 import type { CallStageId, OpenAICallDetail, OpenAICallLogPage, OpenAICallSummary } from "../../lib/openai-call-log-types";
 
 const base = "/api/pi/openai-api-logs";
@@ -20,7 +22,7 @@ const stages = {
   request: { title: "Request", detail: "Request payload", color: "border-sky-400 bg-sky-50 text-sky-800" },
   validation: { title: "Validation & Profile", detail: "Routing and validation", color: "border-amber-400 bg-amber-50 text-amber-800" },
   execution: { title: "Pi Execution", detail: "Pi execution", color: "border-indigo-400 bg-indigo-50 text-indigo-800" },
-  response: { title: "Response", detail: "Response body", color: "border-teal-400 bg-teal-50 text-teal-800" },
+  response: { title: "Final response", detail: "Response body", color: "border-teal-400 bg-teal-50 text-teal-800" },
 };
 const filterClass = "h-10 rounded-md border border-zinc-200 bg-white px-3 text-sm font-normal";
 const chipColors: Record<string, string> = {
@@ -208,6 +210,7 @@ export function OpenAIApiLogs({ profiles }: { profiles: Array<{ name: string }> 
             </button>
             {index < flow.length - 1 && <FlowArrow output={stage.data?.value} nextInput={flow[index + 1].data?.value}/>}
           </div>)}
+          {call && <AgentActivityDialog key={call.id} callId={call.id} activity={flow?.find((stage) => stage.activity)?.activity} running={call.outcome === "running"} onSelectCall={(relatedId) => { setSelectedId(relatedId); setStageId(undefined); }}/>}
         </div>
       </Card>
       <Card className="max-h-[650px] overflow-auto">

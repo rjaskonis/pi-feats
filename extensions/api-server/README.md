@@ -87,6 +87,12 @@ Request body:
 
 `/chat/stream` uses Server-Sent Events: `session`, `token`, and `done`.
 
+## Agent activity in call logs
+
+In Pi Console, open **Applications → Logs** or **Compatible API Calls**, select a call, then choose **View agent activity** at the end of its Workflow. The dialog shows a copyable JSON trace for that request, including Pi tool outcomes, the loaded skill catalog, and observable skill reads. A loaded skill is not evidence that the agent consulted it. For client tools on `/v1/responses`, the trace distinguishes a tool requested from the client from a result accepted in a later call.
+
+Activity follows the existing call-detail retention. It is bounded and does not include tool arguments, tool results, skill content, or model reasoning. Traces are not added to inference responses or streams. Calls made before activity capture was available do not gain a trace retroactively.
+
 ## Application Direct Mode
 
 `POST /api/message/app/:slug` supports Direct Mode for integrations that supply an Identity Key and a message. It resolves the Application's Identity Key mapping and bypasses application handlers.

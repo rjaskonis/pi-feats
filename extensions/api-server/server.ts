@@ -17,6 +17,7 @@ import { ProfileStore, RESOURCE_KINDS, type ProfileSettings, type ResourceKind }
 import { ApplicationRuntime, type Settings as ApplicationSettings } from "./application-runtime.ts";
 import { ApplicationStore, type ApplicationRecord } from "./application-store.ts";
 import { buildStatelessPrompt } from "./stateless-prompt.ts";
+import type { AgentActivitySink } from "../lib/agent-activity-types.ts";
 import { registerCompatibilityRoutes } from "./openai-routes.ts";
 import { OpenAICallLogs } from "./openai-call-logs.ts";
 import { registerOpenAICallLogRoutes } from "./openai-call-log-routes.ts";
@@ -354,9 +355,9 @@ class ApiServer {
     return this.runProfilePrompt(profile, randomUUID(), prompt, false);
   }
 
-  async promptStateless(profile: string, id: string, history: Array<{ role: "user" | "assistant"; content: string }>, message: string, applicationContext?: { application: string; identityKey: string; directContextMemory?: string }): Promise<{ profile: string; sessionId: string; response: string }> {
+  async promptStateless(profile: string, id: string, history: Array<{ role: "user" | "assistant"; content: string }>, message: string, applicationContext?: { application: string; identityKey: string; directContextMemory?: string }, onActivity?: AgentActivitySink): Promise<{ profile: string; sessionId: string; response: string }> {
     const prompt = buildStatelessPrompt(history, message);
-    return { profile, sessionId: id, response: await this.runProfilePrompt(profile, id, prompt, false, undefined, applicationContext) };
+    return { profile, sessionId: id, response: await this.runProfilePrompt(profile, id, prompt, false, undefined, applicationContext, undefined, onActivity) };
   }
 
   async discoverExtensionTools(profile: string): Promise<void> {
@@ -445,8 +446,8 @@ class ApiServer {
     } finally { this.sandboxBusy.delete(key); }
   }
 
-  async prompt(profile: string, id: string, message: string, handoff?: string, applicationContext?: { application: string; identityKey: string; directContextMemory?: string }): Promise<{ profile: string; sessionId: string; response: string }> {
-    return { profile, sessionId: id, response: await this.runProfilePrompt(profile, id, message, true, handoff, applicationContext) };
+  async prompt(profile: string, id: string, message: string, handoff?: string, applicationContext?: { application: string; identityKey: string; directContextMemory?: string }, onActivity?: AgentActivitySink): Promise<{ profile: string; sessionId: string; response: string }> {
+    return { profile, sessionId: id, response: await this.runProfilePrompt(profile, id, message, true, handoff, applicationContext, undefined, onActivity) };
   }
 
   private async chat(profile: string, id: string, message: string, reply: FastifyReply, stream: boolean): Promise<void> {
@@ -545,9 +546,9 @@ export async function startApiServer(options: ServerOptions): Promise<FastifyIns
         }
       },
       logLatency: (record) => console.info(`[pi-api-latency] ${JSON.stringify({ timestamp: new Date().toISOString(), ...record })}`),
-      execute: async (request, emit, signal, trace) => {
+      execute: async (request, emit, signal, trace, onActivity) => {
         try {
-          return await api.workers.execute(request.profile, { request }, emit, signal, undefined, undefined, trace);
+          return await api.workers.execute(request.profile, { request }, emit, signal, onActivity, undefined, trace);
         } catch (error) {
           if (!signal.aborted) console.error(`[pi-api] Compatibility execution failed for profile ${request.profile} (${error instanceof CompatibilityError ? error.code : "worker_error"}).`);
           throw error;

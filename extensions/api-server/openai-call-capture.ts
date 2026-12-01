@@ -1,6 +1,8 @@
 import type { CallSnapshot, CallStage, CallStageId, OpenAICallDetail, OpenAICallLog, OpenAICallSummary } from "../lib/openai-call-log-types.ts";
 
 // Bound both traversal and serialized size. Never copy binary attachment fields.
+import { AgentActivityCapture } from "./agent-activity.ts";
+
 const detailBudget = 16_384;
 const textLimit = 4_096;
 const sensitive = /^(?:authorization|proxy[-_]authorization|api[-_]?key|password|secret|(?:access|refresh)[-_]?token|token|cookie|set-cookie)$/i;
@@ -45,6 +47,7 @@ export function snapshot(input: unknown): CallSnapshot {
 
 export class OpenAICallCapture {
   readonly call: OpenAICallSummary;
+  readonly activity = new AgentActivityCapture();
   private readonly started = performance.now();
   private stageStarted = this.started;
   private readonly stages: CallStage[] = [{ id: "request", outcome: "running", durationMs: null }];
@@ -106,6 +109,9 @@ export class OpenAICallCapture {
 
   finish(httpStatus: number | null, completed: boolean): OpenAICallLog {
     this.done = true;
+    const activity = this.activity.finish();
+    const execution = this.stages.find((stage) => stage.id === "execution");
+    if (execution && activity) execution.activity = activity;
     const outcome = !completed ? "aborted" : this.call.errorCode || (httpStatus ?? 500) >= 400 ? "error" : "success";
     this.endStage(outcome);
     if (!completed && this.partial.length) {

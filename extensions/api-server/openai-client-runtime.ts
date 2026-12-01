@@ -4,12 +4,17 @@ import { CompatibilityError, normalizeRequest, type ExecutionEvent, type Convers
 import { attachmentFailures, attachmentError, profileModelFailure, providerFailure } from "./openai-errors.ts";
 import { WORKER_EVENT_PREFIX } from "./openai-execution.ts";
 import { OPENAI_BODY_BYTES } from "../lib/openai-limits.ts";
+import type { AgentActivitySink } from "../lib/agent-activity-types.ts";
 import { CLIENT_LIMITS, acceptedClientTools, clientError, clientToolPolicy, clientOutputFingerprint, ensureInitialClientRequest, fingerprint, normalizeClientRequest, policyFingerprint, validateClientArguments, type ClientCall, type ClientLeg, type ClientRequest, type ClientOutput, type ClientToolPolicy } from "./openai-client-contract.ts";
 
 export type ClientLaunch = { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv };
 export type ClientRuntimeOptions = { settings(profile: string): Promise<unknown>; launch(profile: string): ClientLaunch; transport?(profile: string): ChildProcessWithoutNullStreams; maxWorkers?: number; perProfile?: number };
 type Emit = (event: ExecutionEvent) => Promise<void>;
-type LegWaiter = { emit: Emit; signal: AbortSignal; abort(): void; resolve(value: ClientLeg): void; reject(error: Error): void; ready: boolean; text: string };
+type LegActivity = { requestId: string; record: AgentActivitySink };
+function recordActivity(activity: LegActivity | undefined, event: Record<string, unknown>) {
+  try { activity?.record(event); } catch { /* Diagnostics are best effort. */ }
+}
+type LegWaiter = { activity?: LegActivity; emit: Emit; signal: AbortSignal; abort(): void; resolve(value: ClientLeg): void; reject(error: Error): void; ready: boolean; text: string };
 function safeFailure(code: unknown): CompatibilityError {
   const executionFailure = providerFailure(code) ?? profileModelFailure(code);
   if (executionFailure) return executionFailure;
@@ -39,6 +44,11 @@ class ClientActor {
   readonly issued = new Map<string, ClientCall>();
   readonly pending = new Map<string, ClientCall>();
   readonly completedOutputs = new Map<string, string>();
+  private readonly requestedIn = new Map<string, string>();
+  private skills?: Record<string, unknown>;
+  private runningTools = new Map<string, Record<string, unknown>>();
+  private heldActivity: Record<string, unknown>[] = [];
+  private heldTruncated = false;
   private proposedOutputs?: ClientOutput[];
   readonly done: Promise<void>;
   state: "running" | "waiting" | "finishing" | "closed" = "running";
@@ -91,12 +101,12 @@ class ClientActor {
   }
   private reject(error: Error): void { this.detach()?.reject(error); }
   private settle(leg: ClientLeg): void { this.detach()?.resolve(leg); }
-  private attach(emit: Emit, signal: AbortSignal): Promise<ClientLeg> {
+  private attach(emit: Emit, signal: AbortSignal, activity?: LegActivity): Promise<ClientLeg> {
     signal.throwIfAborted();
     if (this.waiter || this.state === "closed") throw clientError("client_tool_resume_conflict", "The continuation is already in use or closed.", 409);
     return new Promise((resolve, reject) => {
       const abort = () => this.cancel(clientError("client_tool_cancelled", "Client execution was cancelled.", 502));
-      this.waiter = { emit, signal, abort, resolve, reject, ready: false, text: "" };
+      this.waiter = { activity, emit, signal, abort, resolve, reject, ready: false, text: "" };
       signal.addEventListener("abort", abort, { once: true });
     });
   }
@@ -105,15 +115,15 @@ class ClientActor {
     if (Buffer.byteLength(text) > OPENAI_BODY_BYTES + 1_048_576) throw clientError("request_too_large", "Client worker frame exceeds limit.", 413);
     this.child.stdin.write(text, (error) => { if (error) this.cancel(); });
   }
-  start(emit: Emit, signal: AbortSignal): Promise<ClientLeg> {
-    const pending = this.attach(emit, signal);
+  start(emit: Emit, signal: AbortSignal, activity?: LegActivity): Promise<ClientLeg> {
+    const pending = this.attach(emit, signal, activity);
     try { this.send({ type: "init", input: { ...this.initial, outputs: [] } }); } catch (error) { this.cancel(error as Error); }
     return pending;
   }
-  resume(outputs: ClientOutput[], additions: ConversationMessage[], emit: Emit, signal: AbortSignal): Promise<ClientLeg> {
+  resume(outputs: ClientOutput[], additions: ConversationMessage[], emit: Emit, signal: AbortSignal, activity?: LegActivity): Promise<ClientLeg> {
     if (this.state !== "waiting") throw clientError("client_tool_resume_conflict", "The continuation is already running.", 409);
     if (outputs.length !== this.pending.size || new Set(outputs.map((item) => item.call_id)).size !== this.pending.size || outputs.some((item) => !this.pending.has(item.call_id))) throw clientError("invalid_client_result", "Return exactly the outstanding client tool results.");
-    const pending = this.attach(emit, signal); this.state = "running"; this.proposedOutputs = outputs;
+    const pending = this.attach(emit, signal, activity); this.state = "running"; this.proposedOutputs = outputs;
     try { this.send({ type: "resume", outputs, additions }); } catch (error) { this.cancel(error as Error); }
     return pending;
   }
@@ -140,8 +150,22 @@ class ClientActor {
     if (this.issued.size > this.policy.maxCalls) throw new Error("Too many client calls.");
     return { text: value.text, calls: value.calls, tools: this.initial.tools, usage: value.usage, finishReason: value.finishReason, pending };
   }
+  private recordWorkerActivity(event: Record<string, unknown>) {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "skills_available") this.skills = event;
+    if (typeof event.toolCallId === "string") {
+      if (event.type === "tool_execution_start" && this.runningTools.size < 128) {
+        this.runningTools.set(event.toolCallId, { ...event, startedIn: this.waiter?.activity?.requestId });
+      } else if (event.type === "tool_execution_end") this.runningTools.delete(event.toolCallId);
+    }
+    if (this.state === "waiting" || (this.proposedOutputs && !this.waiter?.ready)) {
+      if (this.heldActivity.length < 256) this.heldActivity.push(event);
+      else this.heldTruncated = true;
+    } else recordActivity(this.waiter?.activity, event);
+  }
   private async frame(value: any): Promise<void> {
     if (this.state === "closed") return;
+    if (value.type === "activity") { this.recordWorkerActivity(value.event); return; }
     if (value.type === "failure") { this.cancel(safeFailure(value.code)); return; }
     if (value.type === "resume_error") {
       if (!this.waiter || this.waiter.ready || this.issued.size === 0) throw new Error("Invalid resume rejection.");
@@ -153,7 +177,15 @@ class ClientActor {
       const refreshed = await this.refreshed();
       if (this.waiter !== waiter) return;
       this.version = refreshed;
-      for (const output of this.proposedOutputs ?? []) this.completedOutputs.set(output.call_id, clientOutputFingerprint(output));
+      if (this.skills) recordActivity(waiter.activity, this.skills);
+      for (const output of this.proposedOutputs ?? []) {
+        this.completedOutputs.set(output.call_id, clientOutputFingerprint(output));
+        recordActivity(waiter.activity, { type: "client_tool_result", toolCallId: output.call_id,
+          toolName: this.issued.get(output.call_id)?.name, requestedIn: this.requestedIn.get(output.call_id), failed: output.failed });
+      }
+      for (const event of this.heldActivity) recordActivity(waiter.activity, event);
+      if (this.heldTruncated) recordActivity(waiter.activity, { type: "activity_truncated" });
+      this.heldActivity = []; this.heldTruncated = false;
       this.proposedOutputs = undefined;
       this.pending.clear(); waiter.ready = true; this.lease(); await waiter.emit({ type: "ready" });
     } else if (value.type === "text") {
@@ -162,7 +194,14 @@ class ClientActor {
       if (Buffer.byteLength(waiter.text) > CLIENT_LIMITS.outputBytes) throw new Error("Output limit exceeded.");
       await waiter.emit({ type: "text", delta: value.delta });
     } else if (value.type === "yield") {
-      const leg = this.validateLeg(value, true); this.state = "waiting"; this.lease(); this.notify(this, leg.calls); this.settle(leg);
+      const leg = this.validateLeg(value, true); this.state = "waiting"; this.lease(); this.notify(this, leg.calls);
+      for (const call of leg.calls) {
+        if (waiter.activity) this.requestedIn.set(call.call_id, waiter.activity.requestId);
+        recordActivity(waiter.activity, { type: "client_tool_requested", toolCallId: call.call_id, toolName: call.name });
+      }
+      recordActivity(waiter.activity, { type: "client_yield" });
+      this.heldActivity = [...this.runningTools.values()];
+      this.settle(leg);
     } else if (value.type === "result") { this.result = this.validateLeg(value.result, false); this.state = "finishing"; }
     else throw new Error("Unknown worker record.");
   }
@@ -208,7 +247,7 @@ export class ClientToolsRuntime {
   }
   revoke(profile: string): void { for (const actor of this.actors) if (actor.initial.request.profile === profile) actor.cancel(clientError("client_tool_policy_changed", "Client tools were disabled for this profile.", 409)); }
   cancel(request: ClientRequest): void { for (const actor of this.actors) if (actor.initial === request || request.outputs.some((output) => this.calls.get(output.call_id) === actor)) actor.cancel(); }
-  async execute(input: ClientRequest, emit: Emit, signal: AbortSignal): Promise<ClientLeg> {
+  async execute(input: ClientRequest, emit: Emit, signal: AbortSignal, activity?: LegActivity): Promise<ClientLeg> {
     signal.throwIfAborted();
     if (this.closed) throw clientError("client_tools_unavailable", "The client-tool runtime is shutting down.", 503);
     const settings = await this.options.settings(input.request.profile), policy = clientToolPolicy(settings), version = securityVersion(settings);
@@ -238,7 +277,7 @@ export class ClientToolsRuntime {
       const outputs = input.outputs.filter((output) => existing.pending.has(output.call_id));
       const lastResult = input.input.reduce((last, item, index) => item.kind === "result" && existing.pending.has(item.output.call_id) ? index : last, -1);
       const additions = input.input.slice(lastResult + 1).flatMap((item) => item.kind === "message" && input.request.messages[item.index].role === "user" ? [input.request.messages[item.index]] : []);
-      return existing.resume(outputs, additions, emit, signal);
+      return existing.resume(outputs, additions, emit, signal, activity);
     }
     ensureInitialClientRequest(input);
     if (this.actors.size >= (this.options.maxWorkers ?? CLIENT_LIMITS.workers) || [...this.actors].filter((actor) => actor.initial.request.profile === input.request.profile).length >= (this.options.perProfile ?? CLIENT_LIMITS.perProfile)) throw clientError("client_tool_capacity", "Too many active client tool executions. Retry later without replaying completed server actions.", 429);
@@ -252,7 +291,7 @@ export class ClientToolsRuntime {
       return securityVersion(current);
     });
     this.actors.add(actor); this.watch();
-    return actor.start(emit, signal);
+    return actor.start(emit, signal, activity);
   }
   async close(): Promise<void> { this.closed = true; const actors = [...this.actors]; for (const actor of actors) actor.cancel(); await Promise.all(actors.map((actor) => actor.done)); }
 }

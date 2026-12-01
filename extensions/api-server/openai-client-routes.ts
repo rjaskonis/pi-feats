@@ -44,7 +44,7 @@ export async function handleClientToolResponse(request: FastifyRequest, reply: F
   };
   try {
     capture?.stage("execution");
-    const leg = await runtime.execute(input, emit, controller.signal);
+    const leg = await runtime.execute(input, emit, controller.signal, capture ? { requestId: id, record: capture.activity.record } : undefined);
     if (!ready || partial !== leg.text) throw clientError("invalid_stream", "Pi output does not match the completed stream.", 502);
     const output: unknown[] = [];
     if (leg.text) output.push(outputMessage(messageId, leg.text, leg.finishReason === "length" ? "incomplete" : "completed"));

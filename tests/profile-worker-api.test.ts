@@ -18,6 +18,9 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
   const ownFile = join(profile, "own.txt"), neighborFile = join(root, "profiles", "neighbor", "private.txt");
   await mkdir(join(root, "profiles", "neighbor"), { recursive: true });
   await writeFile(ownFile, "OWN_WORKSPACE_DATA"); await writeFile(neighborFile, "NEIGHBOR_WORKSPACE_SECRET");
+  const skillFile = join(profile, "skills", "trace-fixture", "SKILL.md");
+  await mkdir(join(profile, "skills", "trace-fixture"), { recursive: true });
+  await writeFile(skillFile, "---\nname: trace-fixture\ndescription: Trace fixture skill\n---\nPRIVATE_SKILL_CONTENT_MARKER");
   const calls: any[] = []; let webhook!: (body: any) => void;
   const delivered = new Promise<any>((resolve) => { webhook = resolve; });
   const provider = createServer(async (req, res) => {
@@ -37,8 +40,8 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (delta: unknown, finish_reason: unknown, usage?: unknown) => res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}) })}\n\n`);
     const messages = JSON.stringify(body.messages);
-    if (!body.messages.some((message: any) => message.role === "tool") && /READ_(OWN|NEIGHBOR)_PROBE/.test(messages)) {
-      frame({ role: "assistant", content: "Reading", tool_calls: [{ index: 0, id: "probe_read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: messages.includes("READ_OWN_PROBE") ? ownFile : neighborFile }) } }] }, null);
+    if (!body.messages.some((message: any) => message.role === "tool") && /READ_(OWN|NEIGHBOR|SKILL)_PROBE/.test(messages)) {
+      frame({ role: "assistant", content: "Reading", tool_calls: [{ index: 0, id: "probe_read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: messages.includes("READ_SKILL_PROBE") ? skillFile : messages.includes("READ_OWN_PROBE") ? ownFile : neighborFile }) } }] }, null);
       frame({}, "tool_calls", { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }); res.end("data: [DONE]\n\n"); return;
     }
     frame({ role: "assistant", content: messages.includes("EMPTY_RESPONSE_MARKER") ? "" : "Fixture answer" }, null);
@@ -90,7 +93,7 @@ export default function(pi) {
   await writeFile(join(root, "settings.json"), JSON.stringify(settings));
   await writeFile(join(root, ".env"), "PI_API_WORKER_IDLE_TIMEOUT_SECONDS=1\n");
   await writeFile(join(root, "api-server.json"), JSON.stringify({ host: "127.0.0.1", port: 0, apiToken: "fixture-token", workerLauncher: process.env.PI_OPENAI_TEST_WORKER_LAUNCHER }));
-  await writeFile(join(profile, "settings.json"), JSON.stringify({ ...settings, extensions: undefined, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["read"] } }));
+  await writeFile(join(profile, "settings.json"), JSON.stringify({ ...settings, extensions: undefined, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["read"], enabledProfileSkills: ["*"], skillSources: { profile: true } } }));
   await writeFile(join(root, "models.json"), JSON.stringify({ providers: { fixture: { api: "openai-completions", apiKey: "local-only", baseUrl: `http://127.0.0.1:${port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 }] } } }));
   const child = spawn(process.execPath, [resolve("tests/fixtures/profile-api.mjs"), root, cli!], { stdio: ["ignore", "pipe", "pipe", "ipc"], env: { ...process.env, PI_COMPUTER_USE_LINUX_HELPER_PATH: "BASE_HELPER_FIXTURE" } });
   let diagnostics = ""; child.stdout.on("data", (chunk) => { diagnostics += chunk; }); child.stderr.on("data", (chunk) => { diagnostics += chunk; });
@@ -162,9 +165,20 @@ export default function(pi) {
     assert.ok(!transcript.includes("APP_DIRECT_SECRET_MARKER"));
     assert.ok(!transcript.includes("SECOND_APP_MEMORY_SECRET"));
   }
-  await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", history: [{ role: "user", content: "CALLER_HISTORY_MARKER" }], message: "STATELESS_API_MARKER" });
+  const withoutTool = await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", history: [{ role: "user", content: "CALLER_HISTORY_MARKER" }], message: "STATELESS_API_MARKER" });
   assert.ok(!wire().includes("APP_DIRECT_SECRET_MARKER"));
   assert.ok(wire().includes("CALLER_HISTORY_MARKER")); assert.ok(!wire().includes("STATEFUL_API_MARKER")); assert.equal(pid(), firstPid);
+  const withTool = await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", message: "READ_SKILL_PROBE" });
+  assert.equal(withTool.sessionId, withoutTool.sessionId);
+  assert.match(wire(), /PRIVATE_SKILL_CONTENT_MARKER/);
+  const appLogs = await fetch(`http://127.0.0.1:${address.port}/api/applications/fixture/logs`, { headers: { authorization: "Bearer fixture-token" } }).then((res) => res.json());
+  const activityFor = (message: string) => appLogs.calls.find((log: any) => log.stages[0].payload.message === message)?.stages.find((stage: any) => stage.type === "pi-agent")?.activity;
+  assert.deepEqual(activityFor("STATELESS_API_MARKER")?.events, []);
+  const activity = activityFor("READ_SKILL_PROBE");
+  assert.deepEqual(activity?.availableSkills, ["trace-fixture"]);
+  assert.deepEqual(activity?.events.map(({ kind }: any) => kind), ["tool", "skill-read"]);
+  assert.equal(activity.events[0].status, "completed");
+  assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_SKILL_CONTENT_MARKER|SKILL\.md/);
   assert.deepEqual(await readdir(join(profile, "sessions"), { recursive: true }), beforeStateless);
   await new Promise((resolve) => setTimeout(resolve, 1300));
   const restartStart = performance.now();

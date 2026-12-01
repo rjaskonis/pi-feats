@@ -17,6 +17,7 @@ type Pending = { call: ClientCall; resolve(value: Prepared): void; reject(error:
 const zeroNativeUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 export class ClientWorker implements CompatibilityWorkerHooks {
+  readonly clientToolPrefix = CLIENT_PREFIX;
   private readonly residentInput?: ClientRequest;
   constructor(residentInput?: ClientRequest) { this.residentInput = residentInput; }
   receive(value: any): void { this.commands = this.commands.then(() => this.resume(value)).catch(() => this.abort()); }

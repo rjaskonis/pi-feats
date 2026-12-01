@@ -76,7 +76,7 @@ export async function runProfileWorker(host: typeof import("@earendil-works/pi-c
       }
       // Activity only: do not duplicate complete messages or expose tool results
       // and thinking contents through the control channel.
-      if (["agent_start", "agent_settled", "tool_execution_start", "tool_execution_end", "tool_execution_update"].includes(event.type)) {
+      if (["agent_start", "agent_settled", "tool_execution_update"].includes(event.type)) {
         write({ type: "activity", event: { type: e.type, toolCallId: e.toolCallId, toolName: e.toolName, parentToolCallId: e.parentToolCallId, isError: e.isError } });
       }
     } : undefined;

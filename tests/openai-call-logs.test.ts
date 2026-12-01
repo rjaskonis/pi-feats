@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import { OpenAICallLogs } from "../extensions/api-server/openai-call-logs.ts";
 import { registerOpenAICallLogRoutes } from "../extensions/api-server/openai-call-log-routes.ts";
 import { snapshot } from "../extensions/api-server/openai-call-capture.ts";
+import { AgentActivityCapture } from "../extensions/api-server/agent-activity.ts";
 import { proxyPiRequest } from "../extensions/pi-console-webui/lib/api-proxy.ts";
 import { CompatibilityError } from "../extensions/api-server/openai-contract.ts";
 import { registerCompatibilityRoutes } from "../extensions/api-server/openai-routes.ts";
@@ -27,7 +28,12 @@ test("compatibility logs capture JSON, SSE errors, rejected requests and disconn
     profiles: async () => [{ name: "fixture" }],
     validateProfile: async (name) => { if (name === "missing") throw new CompatibilityError("Profile not found.", "model", 404, "model_not_found"); },
     logCall: (call, stages) => { calls.push(call); workflows.push(stages); if (call.outcome === "aborted") disconnected(call); },
-    execute: async (request, emit, signal) => {
+    execute: async (request, emit, signal, _trace, activity) => {
+      activity?.({ type: "skills_available", names: ["fixture"] });
+      activity?.({ type: "tool_execution_start", toolCallId: "parent", toolName: "codemode", args: "PRIVATE_TOOL_INPUT" });
+      activity?.({ type: "tool_execution_start", toolCallId: "child", parentToolCallId: "parent", toolName: "read" });
+      activity?.({ type: "tool_execution_end", toolCallId: "child", skillRead: "fixture", result: "PRIVATE_TOOL_RESULT" });
+      if (!request.stream) activity?.({ type: "tool_execution_end", toolCallId: "parent", isError: true });
       await emit({ type: "ready" });
       if (request.profile === "disconnect") {
         await emit({ type: "text", delta: "Partial response" });
@@ -49,6 +55,12 @@ test("compatibility logs capture JSON, SSE errors, rejected requests and disconn
   assert.deepEqual(workflows[0].map(({ id, outcome }) => [id, outcome]), [["request", "success"], ["validation", "success"], ["execution", "success"], ["response", "success"]]);
   assert.deepEqual(JSON.parse(JSON.stringify(workflows[0][0].data!.value)), { model: "fixture", messages: [{ role: "user", content: "Private prompt" }] });
   assert.deepEqual(JSON.parse(JSON.stringify(workflows[0][3].data!.value)), result.json());
+  assert.deepEqual(workflows[0][2].activity?.availableSkills, ["fixture"]);
+  assert.deepEqual(workflows[0][2].activity?.events.map(({ kind }) => kind), ["tool", "tool", "skill-read"]);
+  assert.match(JSON.stringify(workflows[0][2].activity), /"parentId":"parent"/);
+  assert.match(JSON.stringify(workflows[0][2].activity), /"status":"failed"/);
+  assert.doesNotMatch(JSON.stringify(workflows[0][2].activity), /PRIVATE_TOOL/);
+  assert.doesNotMatch(result.body, /skill-read|codemode/);
 
   const failure = await server.inject({ method: "POST", url: responses, headers, payload: { model: "fixture", input: "Private prompt", stream: true } });
   assert.match(failure.body, /response\.failed/);
@@ -56,6 +68,8 @@ test("compatibility logs capture JSON, SSE errors, rejected requests and disconn
   await server.inject({ method: "POST", url: responses, headers: { ...headers, "content-type": "application/json" }, payload: "{" });
   assert.deepEqual([calls[2].profile, calls[2].httpStatus, calls[2].outcome], [null, 400, "error"]);
   assert.match(JSON.stringify(workflows[1].at(-1)?.data), /response\.failed/);
+  assert.match(JSON.stringify(workflows[1][2].activity), /"status":"interrupted"/);
+  assert.doesNotMatch(failure.body, /skill-read|codemode/);
   const missing = await server.inject({ method: "POST", url: responses, headers, payload: { model: "missing", input: "Private prompt" } });
   assert.equal(missing.statusCode, 404);
   assert.deepEqual(workflows[3].map(({ id, outcome }) => [id, outcome]), [["request", "success"], ["validation", "error"], ["response", "error"]]);
@@ -75,6 +89,7 @@ test("compatibility logs capture JSON, SSE errors, rejected requests and disconn
   assert.deepEqual([stopped.profile, stopped.httpStatus, stopped.outcome], ["disconnect", 200, "aborted"]);
   assert.equal(calls.length, 5);
   assert.match(JSON.stringify(workflows[4].at(-1)?.data), /Partial response/);
+  assert.match(JSON.stringify(workflows[4][2].activity), /"status":"interrupted"/);
   assert.doesNotMatch(JSON.stringify(calls), /Private|fixture-credential/);
 });
 
@@ -86,26 +101,42 @@ test("call storage keeps a bounded persistent history and filters before paginat
     for (let id = 1; id <= 5_002; id++) {
       store.record({ id: String(id), endpoint: id % 2 ? responses : chat, receivedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, id)).toISOString(), profile: id === 2 ? "evicted" : "fixture", stream: null, httpStatus: 400, outcome: "error", durationMs: 0, errorCode: "invalid_request_error" }, [{ id: "request", outcome: "error", durationMs: 0 }]);
     }
+    const activity = { availableSkills: ["fixture"], events: [], truncated: false };
+    store.record({ id: "activity", endpoint: chat, receivedAt: new Date().toISOString(), profile: "activity", stream: false, httpStatus: 200, outcome: "success", durationMs: 0, errorCode: null }, [{ id: "execution", outcome: "success", durationMs: 0, activity }]);
     store.close();
     store = new OpenAICallLogs(path);
+    assert.deepEqual(store.detail("activity")?.stages?.[0].activity, activity);
     assert.equal(store.list({ profile: "evicted" }).calls.length, 0);
-    assert.equal(store.list({ outcome: "success" }).calls.length, 0);
+    assert.equal(store.list({ outcome: "success" }).calls.length, 1);
     const first = store.list({ endpoint: responses, profile: "fixture", outcome: "error" });
     assert.equal(first.calls.length, 100);
     assert.equal(first.calls[0].id, "5001");
     const second = store.list({ endpoint: responses, before: first.next! });
     assert.equal(second.calls[0].id, "4801");
     const mixed = store.list({ endpoint: `${chat},${responses}`, outcome: "success,error" });
-    assert.deepEqual(mixed.calls.slice(0, 2).map(({ endpoint }) => endpoint), [chat, responses]);
+    assert.deepEqual(mixed.calls.slice(0, 3).map(({ endpoint }) => endpoint), [chat, chat, responses]);
     assert.equal(mixed.calls.length, 100);
     const time = new Date(Date.UTC(2026, 0, 1, 0, 0, 4550)).toISOString();
     assert.deepEqual(store.list({ start: time, end: time }).calls.map(({ id }) => id), ["4550"]);
-    assert.equal(store.detail("4502")?.stages, null);
-    assert.equal(store.detail("4503")?.stages?.[0].id, "request");
+    assert.equal(store.detail("4503")?.stages, null);
+    assert.equal(store.detail("4504")?.stages?.[0].id, "request");
   } finally {
     store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("activity capture bounds skill catalogs and tool events, with no late writes after finalization", () => {
+  const capture = new AgentActivityCapture();
+  capture.record({ type: "skills_available", names: Array.from({ length: 200 }, (_, index) => `skill-${index}`) });
+  for (let index = 0; index < 200; index++) capture.record({ type: "tool_execution_start", toolCallId: `call-${index}`, toolName: "read" });
+  capture.record({ type: "tool_execution_end", toolCallId: "call-0" });
+  const trace = capture.finish()!;
+  capture.record({ type: "tool_execution_end", toolCallId: "call-1" });
+  assert.equal(trace.truncated, true);
+  assert.equal(trace.availableSkills?.length, 128);
+  assert.equal(trace.events.length, 128);
+  assert.deepEqual(trace.events.slice(0, 2).map((event) => event.kind === "tool" && event.status), ["completed", "interrupted"]);
 });
 
 test("snapshot retains conversation data but excludes attachment bytes and common credential fields", () => {
