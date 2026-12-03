@@ -424,6 +424,9 @@ pi extensions list
 pi packages list
 # Ordinary conversations (Pulse executions are hidden)
 pi sessions list
+# Sessions active in the last 24 hours, with a short conversation summary
+pi sessions list last
+pi profile support sessions list last
 # Only conversations whose workspace is exactly the caller's current directory
 pi sessions list .
 pi profile support sessions list .
@@ -457,6 +460,8 @@ pi sessions rename <session-id> "Incident investigation"
 Extension names are shared by the CLI, API/Console, and profile runtime. Scoped package names are accepted as aliases; legacy entrypoint aliases remain valid only when unambiguous. Name collisions require an explicit path and never silently select the first match. The NAME column is not truncated. Disable/enable updates the default runtime, preserves the original resource declaration for re-enabling, and applies to named profiles after reload or restart. Required runtime extensions cannot be disabled through these commands.
 
 `sessions list` reads each new or changed transcript once and reuses metadata for unchanged files. The disposable `.session-list-index.json` lives in the active agent directory (the named profile directory for named profiles). It contains listing metadata and a bounded first-message preview, not full transcripts; it is written with owner-only permissions. Deleting it forces a fresh scan. Listing does not migrate or rewrite transcripts.
+
+`pi sessions list last` uses a rolling 24-hour window for the selected profile and lists conversations, Pulse sessions, and Application sessions in newest-first order. The `CONTEXT` column summarizes up to 20 user and assistant messages from each saved conversation's current branch. The CLI sends text from those messages to the profile's default model in a separate request per conversation, with up to four requests in flight. It sends no tool outputs or attachments and does not persist the summaries. Sessions without saved conversation text are still listed, and a failed or timed-out request does not hide the session. Other list modes do not call the model.
 
 ### Guardrails and service management
 

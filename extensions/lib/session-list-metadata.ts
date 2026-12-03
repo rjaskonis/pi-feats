@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 export type ListedSession = {
-  path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: Date; pulseOnly: boolean;
+  path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: Date; pulseOnly: boolean; conversationActivity?: number; pulseActivity?: number;
 };
 type Metadata = Omit<ListedSession, "path" | "modified"> & { modified: number };
 type Cached = { stamp: string; data: Metadata };
-const cacheVersion = 1;
+const cacheVersion = 2;
 const stamp = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
 const fileStats = (path: string) => stat(path, { bigint: true }).catch(() => undefined);
 
@@ -17,7 +17,7 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
   const stream = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let header: { id: string; cwd?: string; timestamp?: string; version?: number } | undefined;
-  let name: string | undefined, firstMessage = "", activity = 0;
+  let name: string | undefined, firstMessage = "", conversationActivity: number | undefined, pulseActivity: number | undefined;
   // Keep only the shape of the active branch, never message bodies or tool output.
   const entries = new Map<string, { parent?: string; kind: number }>();
   let leaf: string | undefined, legacyRelevant = false, legacyOther = false;
@@ -34,13 +34,17 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
       if (entry.type === "session") continue;
       const message = entry.message;
       const pulse = entry.type === "pulse" || (entry.type === "custom_message" && entry.customType === "pulse");
+      if (pulse) {
+        const when = Date.parse(entry.timestamp);
+        if (Number.isFinite(when)) pulseActivity = Math.max(pulseActivity ?? when, when);
+      }
       const relevant = pulse || ["custom_message", "compaction", "branch_summary"].includes(entry.type) || (entry.type === "message" && message?.role !== "system");
       if ((header!.version ?? 1) < 2) { legacyRelevant ||= relevant; legacyOther ||= relevant && !pulse; }
       else if (typeof entry.id === "string") { leaf = entry.id; entries.set(leaf!, { parent: entry.parentId, kind: pulse ? 1 : relevant ? 2 : 0 }); }
       if (entry.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() || undefined : undefined;
       if (entry.type !== "message" || !message || typeof message !== "object" || !["user", "assistant"].includes(message.role) || !("content" in message)) continue;
       const when = typeof message.timestamp === "number" ? message.timestamp : Date.parse(entry.timestamp);
-      if (Number.isFinite(when)) activity = Math.max(activity, when);
+      if (Number.isFinite(when)) conversationActivity = Math.max(conversationActivity ?? when, when);
       if (!firstMessage && message.role === "user") firstMessage = typeof message.content === "string" ? message.content : Array.isArray(message.content) ? message.content.filter((part: any) => part?.type === "text").map((part: any) => part.text).join(" ") : "";
     }
   } finally { lines.close(); stream.destroy(); }
@@ -55,11 +59,11 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
     leaf = entry.parent;
   }
   const created = Date.parse(header.timestamp ?? "");
-  return { id: header.id, cwd: typeof header.cwd === "string" ? header.cwd : "", name, firstMessage: firstMessage.slice(0, 4096) || "(no messages)", modified: activity || (Number.isFinite(created) ? created : Number(stats.mtimeMs)), pulseOnly };
+  return { id: header.id, cwd: typeof header.cwd === "string" ? header.cwd : "", name, firstMessage: firstMessage.slice(0, 4096) || "(no messages)", modified: conversationActivity ?? (Number.isFinite(created) ? created : Number(stats.mtimeMs)), pulseOnly, ...(conversationActivity === undefined ? {} : { conversationActivity }), ...(pulseActivity === undefined ? {} : { pulseActivity }) };
 }
 
 function valid(data: Metadata | undefined): data is Metadata {
-  return !!data && typeof data.id === "string" && typeof data.cwd === "string" && typeof data.firstMessage === "string" && (data.name === undefined || typeof data.name === "string") && Number.isFinite(data.modified) && typeof data.pulseOnly === "boolean";
+  return !!data && typeof data.id === "string" && typeof data.cwd === "string" && typeof data.firstMessage === "string" && (data.name === undefined || typeof data.name === "string") && Number.isFinite(data.modified) && typeof data.pulseOnly === "boolean" && (data.conversationActivity === undefined || Number.isFinite(data.conversationActivity)) && (data.pulseActivity === undefined || Number.isFinite(data.pulseActivity));
 }
 
 /** List the same layouts as Pi: flat explicit session dir or grouped default dirs. */

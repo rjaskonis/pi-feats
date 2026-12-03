@@ -4,6 +4,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { Writable } from "node:stream";
 import { BUILTIN_TOOLS, activeBuiltinTools, updatedBuiltinTools } from "./lib/builtin-tools.ts";
 import { packageExtensions, type InstalledPackage } from "./lib/package-resources.ts";
 import { extensionCatalog, resolveExtension, updatedExtensionSettings } from "./lib/extension-catalog.ts";
@@ -15,6 +16,7 @@ import { type PulseExecutionSession } from "./pulse/store.ts";
 import { listSessionMetadata, type ListedSession } from "./lib/session-list-metadata.ts";
 import { sessionFileHasAlias } from "./lib/session-files.ts";
 import { sessionListDirectoryEnvironment, sessionsInDirectory } from "./lib/session-list-directory.ts";
+import type { ApplicationSessionActivity } from "./lib/session-list-recent.ts";
 
 type ListKind = "tools" | "skills" | "extensions";
 type Row = [string, string, string];
@@ -162,6 +164,16 @@ export function ApplicationSessionTable(root: string, profile: string, sessionId
     if (!rows.length) return "";
     const lines = rows.map((row) => `${String(row.session_id)}  ${String(row.session_type)}  ${Number(row.message_count)} ${String(row.session_type) === "stateless" ? "requests" : "messages"}  ${String(row.application_slug)}/${String(row.session_prefix)}`);
     return `APPLICATION SESSIONS\nID  TYPE  COUNT  ROUTE\n${lines.join("\n")}`;
+  });
+}
+
+export function applicationSessionActivity(root: string, profile: string): ApplicationSessionActivity[] {
+  return optionalSessionMetadata(join(root, "applications.db"), [], (db) => {
+    const rows = db.prepare("SELECT session_id, session_type, application_slug, session_prefix, last_message_at FROM application_sessions WHERE profile=? AND last_message_at IS NOT NULL").all(profile);
+    return rows.flatMap((row) => {
+      const activity = Date.parse(String(row.last_message_at));
+      return Number.isFinite(activity) ? [{ id: String(row.session_id), label: `Application (${row.session_type}): ${row.application_slug}/${row.session_prefix}`, activity }] : [];
+    });
   });
 }
 
@@ -335,8 +347,10 @@ async function applyPackageAction(action: PackageAction) {
   console.log(`Package "${name}" ${action.action === "enable" ? "enabled" : "disabled"} in ${join(agentDir, "settings.json")}. Use /reload to apply.`);
 }
 
-async function writeTable(table: string) {
-  await new Promise<void>((resolveWrite, reject) => process.stdout.write(`${table}\n`, (error) => error ? reject(error) : resolveWrite()));
+async function writeTable(table: string, rawStdout = false) {
+  // Pi redirects extension output to stderr in print mode; this table is the CLI result.
+  const write = rawStdout ? Writable.prototype.write : process.stdout.write;
+  await new Promise<void>((resolveWrite, reject) => write.call(process.stdout, `${table}\n`, (error?: Error | null) => error ? reject(error) : resolveWrite()));
 }
 
 function setExclusion(entries: string[], resourcePath: string, disable: boolean) {
@@ -509,7 +523,7 @@ export default async function (pi: ExtensionAPI) {
   const sessionListIndex = args.findIndex((arg, index) => arg === "sessions" && args[index + 1] === "list");
   const sessionFilterCandidate = sessionListIndex >= 0 ? args[sessionListIndex + 2] : undefined;
   const sessionFilter = sessionFilterCandidate?.startsWith("--") ? undefined : sessionFilterCandidate;
-  if (sessionFilter !== undefined && sessionFilter !== "pulses" && sessionFilter !== ".") throw new Error(`Unknown sessions list filter: ${sessionFilter}`);
+  if (sessionFilter !== undefined && sessionFilter !== "pulses" && sessionFilter !== "." && sessionFilter !== "last") throw new Error(`Unknown sessions list filter: ${sessionFilter}`);
   const sessionRequested = args.some((arg) => arg === "--list-sessions" || arg === "--list-sessions=true") || sessionListIndex >= 0;
   if (!kind && !action && !packageRequested && !packageAction && !sessionRequested && !sessionRename) return;
 
@@ -542,7 +556,40 @@ export default async function (pi: ExtensionAPI) {
     const directory = sessionFilter === "." ? process.env.PI_SESSION_LIST_CWD ?? process.cwd() : undefined;
     const selected = directory === undefined ? sessions : await sessionsInDirectory(sessions, directory);
     const listed = partitionPulseSessions(selected, pulseExecutions);
-    if (sessionFilter === "pulses") await writeTable(PulseSessionTable(listed.pulses));
+    if (sessionFilter === "last") {
+      const { recentSessions, recentSessionTable, sessionSummarizer, summarizeRecentSessions } = await import("./lib/session-list-recent.ts");
+      const recent = recentSessions(listed.normal, listed.pulses, pulseExecutions.values(), applicationSessionActivity(root, profile), Date.now());
+      if (recent.some((session) => session.transcript)) {
+        if (process.env.PI_SESSION_LIST_RECENT_WORKER !== "1") {
+          // Use Pi's native model registry without entering the TUI or waiting for piped input.
+          const command = piCommand();
+          const child = spawn(command.command, [...command.args, "--print", "--no-session", ...rawArgs], {
+            stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, PI_SESSION_LIST_RECENT_WORKER: "1" },
+          });
+          const code = await new Promise<number>((resolveExit, reject) => {
+            child.once("error", reject);
+            child.once("exit", (exitCode) => resolveExit(exitCode ?? 1));
+          });
+          process.exit(code);
+        }
+        const { settings } = await readSettings();
+        // Native model selection and extension-provided models are ready at session_start.
+        // Call the registry directly so no agent prompt, tools, or persisted turn is created.
+        pi.on("session_start", async (_event, ctx) => {
+          try {
+            const summaries = await summarizeRecentSessions(recent, sessionSummarizer(ctx, settings));
+            await writeTable(recentSessionTable(recent, summaries, process.stdout.columns), true);
+            process.exit(0);
+          } catch (error) {
+            console.error(error instanceof Error ? error.message : String(error));
+            process.exit(1);
+          }
+        });
+        return;
+      }
+      const summaries = await summarizeRecentSessions(recent, undefined);
+      await writeTable(recentSessionTable(recent, summaries, process.stdout.columns), true);
+    } else if (sessionFilter === "pulses") await writeTable(PulseSessionTable(listed.pulses));
     else await writeTable([SessionTable({ sessions: listed.normal }), ApplicationSessionTable(root, profile, directory === undefined ? undefined : new Set(listed.normal.map((session) => session.id)))].filter(Boolean).join("\n\n"));
     process.exit(0);
   }

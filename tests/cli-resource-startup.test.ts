@@ -47,6 +47,7 @@ test("read-only CLI listings avoid an extra Pi and never start a session", { ski
     for (const kind of ["packages", "extensions", "skills", "sessions"]) assert.match(await invoke([...prefix, kind, "list"]), new RegExp(`^${kind.toUpperCase()}\\b`, "m"));
     assert.match(await invoke([...prefix, "sessions", "list", "."]), /^SESSIONS\b/m);
     assert.match(await invoke([...prefix, "sessions", "list", "pulses"]), /^PULSE SESSIONS\b/m);
+    assert.match(await invoke([...prefix, "sessions", "list", "last"]), /No sessions active in the last 24 hours/);
   }
   for (const dir of [root, join(root, "profiles", "test-profile")]) {
     const files = await readdir(join(dir, "sessions"), { recursive: true }).catch(error => { if (error.code === "ENOENT") return []; throw error; });
