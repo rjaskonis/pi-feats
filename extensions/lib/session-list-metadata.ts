@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 export type ListedSession = {
-  path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: Date; pulseOnly: boolean; conversationActivity?: number; pulseActivity?: number;
+  path: string; id: string; cwd: string; name?: string; firstMessage: string; created: Date; modified: Date; messageCount: number; pulseOnly: boolean; conversationActivity?: number; pulseActivity?: number;
 };
-type Metadata = Omit<ListedSession, "path" | "modified"> & { modified: number };
+type Metadata = Omit<ListedSession, "path" | "created" | "modified"> & { created: number; modified: number };
 type Cached = { stamp: string; data: Metadata };
-const cacheVersion = 2;
+const cacheVersion = 3;
 const stamp = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
 const fileStats = (path: string) => stat(path, { bigint: true }).catch(() => undefined);
 
@@ -17,7 +17,7 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
   const stream = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let header: { id: string; cwd?: string; timestamp?: string; version?: number } | undefined;
-  let name: string | undefined, firstMessage = "", conversationActivity: number | undefined, pulseActivity: number | undefined;
+  let name: string | undefined, firstMessage = "", messageCount = 0, conversationActivity: number | undefined, pulseActivity: number | undefined;
   // Keep only the shape of the active branch, never message bodies or tool output.
   const entries = new Map<string, { parent?: string; kind: number }>();
   let leaf: string | undefined, legacyRelevant = false, legacyOther = false;
@@ -42,6 +42,7 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
       if ((header!.version ?? 1) < 2) { legacyRelevant ||= relevant; legacyOther ||= relevant && !pulse; }
       else if (typeof entry.id === "string") { leaf = entry.id; entries.set(leaf!, { parent: entry.parentId, kind: pulse ? 1 : relevant ? 2 : 0 }); }
       if (entry.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() || undefined : undefined;
+      if (entry.type === "message") messageCount++;
       if (entry.type !== "message" || !message || typeof message !== "object" || !["user", "assistant"].includes(message.role) || !("content" in message)) continue;
       const when = typeof message.timestamp === "number" ? message.timestamp : Date.parse(entry.timestamp);
       if (Number.isFinite(when)) conversationActivity = Math.max(conversationActivity ?? when, when);
@@ -58,12 +59,13 @@ async function scan(path: string, stats: BigIntStats): Promise<Metadata | undefi
     if (entry.kind === 1) pulseOnly = true;
     leaf = entry.parent;
   }
-  const created = Date.parse(header.timestamp ?? "");
-  return { id: header.id, cwd: typeof header.cwd === "string" ? header.cwd : "", name, firstMessage: firstMessage.slice(0, 4096) || "(no messages)", modified: conversationActivity ?? (Number.isFinite(created) ? created : Number(stats.mtimeMs)), pulseOnly, ...(conversationActivity === undefined ? {} : { conversationActivity }), ...(pulseActivity === undefined ? {} : { pulseActivity }) };
+  const timestamp = Date.parse(header.timestamp ?? "");
+  const created = Number.isFinite(timestamp) ? timestamp : Number(stats.mtimeMs);
+  return { id: header.id, cwd: typeof header.cwd === "string" ? header.cwd : "", name, firstMessage: firstMessage.slice(0, 4096) || "(no messages)", created, modified: conversationActivity ?? created, messageCount, pulseOnly, ...(conversationActivity === undefined ? {} : { conversationActivity }), ...(pulseActivity === undefined ? {} : { pulseActivity }) };
 }
 
 function valid(data: Metadata | undefined): data is Metadata {
-  return !!data && typeof data.id === "string" && typeof data.cwd === "string" && typeof data.firstMessage === "string" && (data.name === undefined || typeof data.name === "string") && Number.isFinite(data.modified) && typeof data.pulseOnly === "boolean" && (data.conversationActivity === undefined || Number.isFinite(data.conversationActivity)) && (data.pulseActivity === undefined || Number.isFinite(data.pulseActivity));
+  return !!data && typeof data.id === "string" && typeof data.cwd === "string" && typeof data.firstMessage === "string" && (data.name === undefined || typeof data.name === "string") && Number.isFinite(data.created) && Number.isFinite(data.modified) && Number.isInteger(data.messageCount) && data.messageCount >= 0 && typeof data.pulseOnly === "boolean" && (data.conversationActivity === undefined || Number.isFinite(data.conversationActivity)) && (data.pulseActivity === undefined || Number.isFinite(data.pulseActivity));
 }
 
 /** List the same layouts as Pi: flat explicit session dir or grouped default dirs. */
@@ -99,7 +101,7 @@ export async function listSessionMetadata(agentDir: string, sessionDir?: string)
         const after = await fileStats(path);
         if (data && after && stamp(after) === key) next[path] = { stamp: key, data };
       }
-      if (data) output[i] = { ...data, name: data.name, path, modified: new Date(data.modified) };
+      if (data) output[i] = { ...data, name: data.name, path, created: new Date(data.created), modified: new Date(data.modified) };
     }
   }));
   if (changed || Object.keys(next).length !== Object.keys(previous).length) {

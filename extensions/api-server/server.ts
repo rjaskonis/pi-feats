@@ -38,7 +38,8 @@ import { registerBrowserRoutes } from "../pi-agent-browse/routes.ts";
 import { localProfileIdentitySync } from "../pi-agent-browse/local-access.ts";
 import { serverBrowserMarker, startServerBrowserAccess } from "../pi-agent-browse/server-access.ts";
 import { browserApiOrigin, browserWebSocketOrigin } from "./browser-extension-archive.ts";
-import { PulseStore } from "../pulse/store.ts";
+import { PulseStore, type PulseExecutionSession } from "../pulse/store.ts";
+import { listSessionMetadata, type ListedSession } from "../lib/session-list-metadata.ts";
 import { SkillSourceStore } from "../skill-sources/store.ts";
 
 type ApiConfig = {
@@ -52,6 +53,31 @@ type ApiConfig = {
 type ServerOptions = { agentDir: string; cwd: string };
 type ChatBody = { message: string };
 type ChatParams = { profile?: string; sessionId: string };
+type SessionListQuery = { includePulseSessions?: string; includePulseExecutions?: string; limit?: string; cursor?: string; q?: string };
+type SessionCursor = { id: string; modified: number };
+
+function parseSessionCursor(value: string): SessionCursor {
+  try {
+    const cursor = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Partial<SessionCursor>;
+    if (typeof cursor?.id === "string" && Number.isSafeInteger(cursor.modified)) return cursor as SessionCursor;
+  } catch { /* Invalid cursors are rejected below. */ }
+  throw Object.assign(new Error("Invalid session list cursor."), { status: 400 });
+}
+
+function sessionSummary(session: Pick<ListedSession, "id" | "name" | "cwd" | "created" | "modified" | "messageCount" | "firstMessage">, execution: PulseExecutionSession | undefined, pulseOnly: boolean) {
+  const pulse = execution ? { id: execution.pulseId, name: execution.pulseName, type: execution.pulseType, runId: execution.runId, status: execution.status, startedAt: execution.startedAt, finishedAt: execution.finishedAt, source: "execution" } : pulseOnly ? { source: "injected-result" } : undefined;
+  return {
+    id: session.id,
+    name: session.name,
+    cwd: session.cwd,
+    createdAt: session.created.toISOString(),
+    updatedAt: session.modified.toISOString(),
+    messageCount: session.messageCount,
+    preview: session.firstMessage,
+    kind: execution ? "pulse-execution" : pulseOnly ? "pulse-only" : "conversation",
+    ...(pulse ? { pulse } : {}),
+  };
+}
 
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_APPLICATION_BODY_BYTES = 200 * 1024 * 1024;
@@ -224,19 +250,27 @@ class ApiServer {
     return sessions.flatMap((session) => {
       const execution = pulseExecutions.get(session.id), pulseOnly = !execution && this.isPulseOnlySession(profile, session);
       if (!includePulseSessions && (execution || pulseOnly)) return [];
-      const pulse = execution ? { id: execution.pulseId, name: execution.pulseName, type: execution.pulseType, runId: execution.runId, status: execution.status, startedAt: execution.startedAt, finishedAt: execution.finishedAt, source: "execution" } : pulseOnly ? { source: "injected-result" } : undefined;
-      return [{
-        id: session.id,
-        name: session.name,
-        cwd: session.cwd,
-        createdAt: session.created.toISOString(),
-        updatedAt: session.modified.toISOString(),
-        messageCount: session.messageCount,
-        preview: session.firstMessage,
-        kind: execution ? "pulse-execution" : pulseOnly ? "pulse-only" : "conversation",
-        ...(pulse ? { pulse } : {}),
-      }];
+      return [sessionSummary(session, execution, pulseOnly)];
     });
+  }
+
+  async listSessionPage(profile: string, includePulseSessions: boolean, limit: number, query: string, cursor?: SessionCursor) {
+    await this.profiles.readSettings(profile);
+    const executions = this.pulses.executionSessions(profile);
+    // Reuse summary metadata for unchanged files rather than rereading transcripts on each page.
+    const sessions = await listSessionMetadata(this.profileDirectory(profile), this.sessionDirectory(profile));
+    const search = query.trim().toLowerCase();
+    const matches = sessions.filter((session) => {
+      if (cursor && (+session.modified > cursor.modified || (+session.modified === cursor.modified && session.id <= cursor.id))) return false;
+      if (!includePulseSessions && (session.pulseOnly || executions.has(session.id))) return false;
+      return !search || `${session.name ?? ""} ${session.firstMessage} ${session.id}`.toLowerCase().includes(search);
+    }).sort((a, b) => +b.modified - +a.modified || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const page = matches.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      sessions: page.map((session) => sessionSummary(session, executions.get(session.id), session.pulseOnly)),
+      nextCursor: last && matches.length > limit ? Buffer.from(JSON.stringify({ id: last.id, modified: +last.modified })).toString("base64url") : null,
+    };
   }
 
   async createSession(profile: string, input: unknown): Promise<Record<string, unknown>> {
@@ -322,7 +356,7 @@ class ApiServer {
     const end = before ? entries.findIndex((entry) => entry.id === before) : entries.length;
     if (before && end < 0) throw Object.assign(new Error("Conversation cursor not found."), { status: 400 });
     const start = Math.max(0, end - limit), page = entries.slice(start, end);
-    return { session: { id: info.id, name: info.name, cwd: info.cwd, createdAt: info.created.toISOString(), updatedAt: info.modified.toISOString() }, entries: page, hasMore: start > 0, nextBefore: start > 0 ? page[0]?.id ?? null : null };
+    return { session: { id: info.id, name: info.name, preview: info.firstMessage, cwd: info.cwd, createdAt: info.created.toISOString(), updatedAt: info.modified.toISOString() }, entries: page, hasMore: start > 0, nextBefore: start > 0 ? page[0]?.id ?? null : null };
   }
 
   private async discoverSandboxedExtensionTools(profile: string): Promise<void> {
@@ -821,9 +855,16 @@ export async function startApiServer(options: ServerOptions): Promise<FastifyIns
       return { content };
     });
 
-    server.get<{ Params: { profile: string }; Querystring: { includePulseSessions?: string; includePulseExecutions?: string } }>("/api/profiles/:profile/sessions", async (request, reply) => {
+    server.get<{ Params: { profile: string }; Querystring: SessionListQuery }>("/api/profiles/:profile/sessions", async (request, reply) => {
       if (!guard(request, reply)) return;
-      return { sessions: await api.listSessions(profileName(request), request.query.includePulseSessions === "true" || request.query.includePulseExecutions === "true") };
+      const profile = profileName(request);
+      const { includePulseSessions, includePulseExecutions, limit, cursor, q } = request.query;
+      const includePulse = includePulseSessions === "true" || includePulseExecutions === "true";
+      if (limit === undefined && cursor === undefined && q === undefined) return { sessions: await api.listSessions(profile, includePulse) };
+      const size = limit === undefined ? 10 : Number(limit);
+      if (!Number.isInteger(size) || size < 1 || size > 100) throw Object.assign(new Error("The 'limit' query parameter must be an integer from 1 to 100."), { status: 400 });
+      if ((cursor !== undefined && typeof cursor !== "string") || (q !== undefined && typeof q !== "string")) throw Object.assign(new Error("The 'cursor' and 'q' query parameters must be strings."), { status: 400 });
+      return api.listSessionPage(profile, includePulse, size, q ?? "", cursor === undefined ? undefined : parseSessionCursor(cursor));
     });
     server.post<{ Params: { profile: string } }>("/api/profiles/:profile/sessions", async (request, reply) => {
       if (!guard(request, reply)) return;

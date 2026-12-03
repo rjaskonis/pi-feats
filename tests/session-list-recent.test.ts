@@ -13,7 +13,7 @@ const now = Date.parse("2026-02-02T10:30:00.000Z");
 const cutoff = now - 86_400_000;
 const iso = (time: number) => new Date(time).toISOString();
 function listed(id: string, time: number, pulseOnly = false): ListedSession {
-  return { id, cwd: tmpdir(), path: join(tmpdir(), `${id}.jsonl`), firstMessage: "Do not expose raw preview", modified: new Date(time), conversationActivity: pulseOnly ? undefined : time, pulseOnly };
+  return { id, cwd: tmpdir(), path: join(tmpdir(), `${id}.jsonl`), firstMessage: "Do not expose raw preview", messageCount: pulseOnly ? 0 : 1, created: new Date(time), modified: new Date(time), conversationActivity: pulseOnly ? undefined : time, pulseOnly };
 }
 
 test("rolling window includes the exact cutoff, Pulse activity and Application history for the selected profile", async (t) => {

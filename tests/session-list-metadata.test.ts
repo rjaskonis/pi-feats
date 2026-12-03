@@ -26,7 +26,7 @@ test("session index follows active branches, preserves SDK metadata and never re
   const sdk = await SessionManager.listAll(dir);
   for (const row of cold) {
     const source = sdk.find(s => s.id === row.id)!;
-    for (const key of ["id", "cwd", "name", "firstMessage", "modified"] as const) assert.deepEqual(row[key], source[key]);
+    for (const key of ["id", "cwd", "name", "firstMessage", "created", "modified", "messageCount"] as const) assert.deepEqual(row[key], source[key]);
   }
   const index = join(root, ".session-list-index.json");
   assert.equal((await stat(index)).mode & 0o777, 0o600);
