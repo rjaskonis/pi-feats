@@ -91,6 +91,15 @@ test("PDF, XLSX, DOCX and PPTX extract real content without executing formulas o
   assert.equal(combined.messages[0].images?.length, 1); assert.match(combined.messages[0].content, /invoice total 42/); assert.match(combined.messages[0].content, /Fixture spreadsheet/);
 });
 
+test("Office extraction accepts 300,000 characters even when UTF-8 output exceeds the old subprocess cap", documentTestOptions, async () => {
+  const fixture = (length: number) => zipFixture({
+    "word/document.xml": `<document><p><t>${"界".repeat(length)}</t></p></document>`,
+  });
+  const extract = (length: number) => extractDocument(fixture(length), "application/octet-stream", "large.docx", "input", signal());
+  assert.equal((await extract(300_000)).length, 300_000);
+  await assert.rejects(extract(300_001), (error: any) => error.status === 413 && error.code === "context_too_large");
+});
+
 test("bad documents, scans, XML entities, ZIP traversal and expanded archives fail with safe errors", documentTestOptions, async () => {
   for (const [bytes, mimeType, filename, code] of [
     [pdfFixture(""), "application/pdf", "scan.pdf", "document_text_missing"],
@@ -100,7 +109,7 @@ test("bad documents, scans, XML entities, ZIP traversal and expanded archives fa
     [zipFixture({ "word/document.xml": '<!DOCTYPE test [<!ENTITY x "secret">]><document>&x;</document>' }), "application/zip", "doc.docx", "document_extraction_failed"],
     [zipFixture({ "../secret": "not extracted", "word/document.xml": "<document/>" }), "application/zip", "doc.docx", "document_extraction_failed"],
     [zipFixture({ "word/document.xml": "x".repeat(OPENAI_ATTACHMENT_BYTES + 1) }), "application/zip", "doc.docx", "document_extraction_failed"],
-    [Buffer.from("x".repeat(100_001)), "text/plain", "sample.txt", "context_too_large"],
+    [Buffer.from("x".repeat(300_001)), "text/plain", "sample.txt", "context_too_large"],
   ] as const) await assert.rejects(extractDocument(bytes, mimeType, filename, "input", signal()), (error: any) => error.code === code && !error.message.includes("secret"));
 });
 
@@ -124,7 +133,7 @@ test("missing document runtime dependencies and oversized extracted context retu
   process.env.PATH = "/nonexistent";
   try { await assert.rejects(extractDocument(pdfFixture(), "application/pdf", "invoice.pdf", "input", signal()), (error: any) => error.code === "document_extractor_unavailable" && error.status === 503); }
   finally { if (path === undefined) delete process.env.PATH; else process.env.PATH = path; }
-  const file = { type: "input_file", filename: "large.txt", file_data: Buffer.from("x".repeat(60_000)).toString("base64") };
+  const file = { type: "input_file", filename: "large.txt", file_data: Buffer.from("x".repeat(160_000)).toString("base64") };
   await assert.rejects(prepareAttachments(request([file, file]), signal()), (error: any) => error.status === 413 && error.code === "context_too_large");
 });
 

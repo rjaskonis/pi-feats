@@ -1,3 +1,5 @@
+import { OPENAI_TEXT_CHARACTERS } from "../lib/openai-limits.ts";
+
 /** Only explicit safe messages may cross the compatibility API boundary. */
 export class CompatibilityError extends Error {
   readonly param: string | null;
@@ -59,7 +61,7 @@ export const attachmentFailures: Record<string, { status: number; message: strin
   native_file_provider_mismatch: { status: 400, message: "Native file context requires the Codex Responses transport. The profile switched to an incompatible provider." },
   image_input_disabled: { status: 400, message: "Image input is disabled by the selected profile's settings." },
   unsupported_image_model: { status: 400, message: "The selected profile's configured model does not support image input. Select a vision-capable profile." },
-  context_too_large: { status: 413, message: "Conversation text including extracted documents exceeds 100,000 characters." },
+  context_too_large: { status: 413, message: `Conversation text including extracted documents exceeds ${OPENAI_TEXT_CHARACTERS.toLocaleString("en-US")} characters.` },
 };
 
 export function attachmentError(code: string, param: string | null = null): CompatibilityError {

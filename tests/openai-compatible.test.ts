@@ -202,9 +202,13 @@ test("worker channel streams structured records and redacts stderr on failure", 
 
 test("strict bounds, nested validation, profile names and terminal history shapes", () => {
   for (const model of ["../support", "/tmp/support", "support/x", "", "x".repeat(65)]) assert.throws(() => normalizeRequest({ ...body("chat"), model }, "chat"));
-  assert.doesNotThrow(() => normalizeRequest({ ...body("responses"), input: "x".repeat(100_000) }, "responses"));
-  assert.throws(() => normalizeRequest({ ...body("responses"), input: "x".repeat(100_001) }, "responses"), (error: any) => error.status === 413);
-  assert.throws(() => normalizeRequest({ ...body("responses"), instructions: "x", input: "x".repeat(100_000) }, "responses"));
+  const textAtLimit = "x".repeat(300_000);
+  const tooLarge = (error: any) => error.status === 413 && error.code === "context_too_large" && error.message.includes("300,000");
+  assert.doesNotThrow(() => normalizeRequest({ ...body("responses"), input: textAtLimit }, "responses"));
+  assert.throws(() => normalizeRequest({ ...body("responses"), input: textAtLimit + "x" }, "responses"), tooLarge);
+  assert.throws(() => normalizeRequest({ ...body("responses"), instructions: "x", input: textAtLimit }, "responses"), tooLarge);
+  assert.doesNotThrow(() => normalizeRequest({ ...body("chat"), messages: [{ role: "user", content: "x".repeat(175_355) }] }, "chat"));
+  assert.throws(() => normalizeRequest({ ...body("chat"), messages: [{ role: "system", content: "x" }, { role: "user", content: textAtLimit }] }, "chat"), tooLarge);
   for (const messages of [[], Array.from({ length: 101 }, () => ({ role: "user", content: "x" })), [{ role: "assistant", content: "Hello" }], [{ role: "user", content: " " }]]) assert.throws(() => normalizeRequest({ ...body("chat"), messages }, "chat"));
   for (const metadata of [Array(2), { key: 1 }, { ["k".repeat(65)]: "x" }, { key: "x".repeat(513) }, Object.fromEntries(Array.from({ length: 17 }, (_, i) => [String(i), "x"]))]) assert.throws(() => normalizeRequest({ ...body("chat"), metadata }, "chat"));
   assert.throws(() => normalizeRequest({ ...body("chat"), messages: [{ role: "user", content: [{ type: "text", text: "x", unknown: true }] }] }, "chat"));

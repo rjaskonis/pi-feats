@@ -8,7 +8,7 @@ import threading
 import zipfile
 import xml.etree.ElementTree as ET
 
-MAX_TEXT = 100_000
+MAX_TEXT = int(sys.argv[2])
 MAX_FILE = 10 * 1024 * 1024
 MAX_INFLATED = 40 * 1024 * 1024
 MAX_ENTRIES = 2000
@@ -102,7 +102,7 @@ def office_text(data):
                 if local(paragraph.tag) != "p":
                     continue
                 text = "".join((node.text or "") if local(node.tag) == "t" else "\t" if local(node.tag) == "tab" else "\n" if local(node.tag) in ("br", "cr") else "" for node in paragraph.iter())
-                length += len(text) + 1
+                length += len(text) + (1 if output else 0)
                 if length > MAX_TEXT:
                     raise ExtractionError("context_too_large")
                 output.append(text)
@@ -117,7 +117,7 @@ def office_text(data):
                 relation = next((value for key, value in slide.attrib.items() if key.startswith("{") and local(key) == "id"), "")
                 path = target("ppt", relations.get(relation, ""))
                 text = "Slide " + str(len(output) + 1) + "\n" + "\n".join(node.text or "" for node in xml(path).iter() if local(node.tag) == "t")
-                length += len(text) + 2
+                length += len(text) + (2 if output else 0)
                 if length > MAX_TEXT:
                     raise ExtractionError("context_too_large")
                 output.append(text)

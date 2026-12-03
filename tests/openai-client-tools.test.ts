@@ -46,7 +46,7 @@ test("structured client outputs and history are bounded and never impersonate in
   assert.throws(() => ensureInitialClientRequest(parsed));
   for (const call_id of [123, "", "x".repeat(257)]) assert.throws(() => normalizeClientRequest({ ...initial(), input: [{ type: "function_call_output", call_id, output: "value" }] }, policy));
   assert.throws(() => normalizeClientRequest({ ...initial(), input: [{ type: "function_call", name: "read", call_id: "one", arguments: "{}" }] }, policy));
-  assert.throws(() => normalizeClientRequest({ ...initial(), input: [{ type: "function_call_output", call_id: "one", output: "x".repeat(100001) }] }, policy));
+  assert.throws(() => normalizeClientRequest({ ...initial(), input: [{ type: "function_call_output", call_id: "one", output: "x".repeat(300_001) }] }, policy));
   const call = { type: "function_call", call_id: "old_call", name: "view_file", arguments: '{"file_id":"old"}' };
   const history = [{ role: "user", content: "Earlier" }, call, { type: "function_call_output", call_id: "old_call", output: "Old document" }];
   assert.throws(() => ensureInitialClientRequest(normalizeClientRequest({ ...initial(), input: [...history, { role: "user", content: [{ type: "input_image", image_url: pngDataUrl }] }] }, policy)));

@@ -179,15 +179,17 @@ export async function extractDocument(bytes: Buffer, mimeType: string, filename:
   }
   signal.throwIfAborted();
   const python = process.platform === "linux" && existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
-  const child = spawn(python, ["-I", fileURLToPath(new URL("./openai-document-extractor.py", import.meta.url)), kind], { stdio: ["pipe", "pipe", "pipe"], signal });
+  const child = spawn(python, ["-I", fileURLToPath(new URL("./openai-document-extractor.py", import.meta.url)), kind, String(OPENAI_TEXT_CHARACTERS)], { stdio: ["pipe", "pipe", "pipe"], signal });
   const timer = setTimeout(() => child.kill("SIGKILL"), 25_000); timer.unref();
   let output = "", outputBytes = 0;
   child.stdout.setEncoding("utf8"); child.stderr.resume(); child.stdin.on("error", () => {});
   child.stdin.end(bytes);
   try {
+    // JSON may encode a single text character as a six-byte escape.
+    const maxOutputBytes = OPENAI_TEXT_CHARACTERS * 6 + 128;
     await new Promise<void>((resolve, reject) => {
       child.once("error", () => reject(attachmentError("document_extractor_unavailable", param)));
-      child.stdout.on("data", (chunk: string) => { outputBytes += Buffer.byteLength(chunk); if (outputBytes > 512_000) child.kill("SIGKILL"); else output += chunk; });
+      child.stdout.on("data", (chunk: string) => { outputBytes += Buffer.byteLength(chunk); if (outputBytes > maxOutputBytes) child.kill("SIGKILL"); else output += chunk; });
       child.once("close", (code) => code === 0 ? resolve() : reject(attachmentError("document_extraction_failed", param)));
     });
     const result = JSON.parse(output);

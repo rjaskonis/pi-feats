@@ -39,7 +39,7 @@ The expected verification strings were present only in the files, not the questi
 
 Earlier low-level SDK probes independently succeeded for PDF, XLSX, DOCX and CSV, and for the same image-only PDF. One initial end-to-end XLSX question asking for an exact cell coordinate returned a header instead of the requested numeric value. The semantic row/value test above passed. This is a fidelity limitation to keep visible: native spreadsheet ingestion and an LLM answer are not an exact Excel cell-access/calculation engine.
 
-These are small, controlled capability checks, not a guarantee for every file type, workbook feature, PDF complexity, model, plan, context length or future backend version. Unsupported formats and native service failures remain errors. The existing byte/attachment limits still apply; native document contents are not subjected to the local text extractor's 100,000-character cap.
+These are small, controlled capability checks, not a guarantee for every file type, workbook feature, PDF complexity, model, plan, context length or future backend version. Unsupported formats and native service failures remain errors. The existing byte/attachment limits still apply; native document contents are not subjected to the local text extractor's 300,000-character cap.
 
 ## Reproduce safely
 
