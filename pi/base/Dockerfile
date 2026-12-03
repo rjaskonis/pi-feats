@@ -14,8 +14,8 @@ RUN sed -i "s|^URIs: http://deb.debian.org/debian$|URIs: ${DEBIAN_MIRROR}|" /etc
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git rsync iputils-ping net-tools openssh-client sshpass smbclient \
-    bash procps nano micro jq unzip python3 python-is-python3 \
-    mariadb-client postgresql-client \
+    bash procps nano micro jq unzip python3 python-is-python3 python3-venv python3-dev \
+    krb5-user libkrb5-dev gcc mariadb-client postgresql-client \
     && mariadb --version && psql --version \
     && rm -rf /var/lib/apt/lists/*
 
