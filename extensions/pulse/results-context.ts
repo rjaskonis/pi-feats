@@ -2,7 +2,6 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 
 const autoLimit = 20;
 const autoBudget = 3_000;
@@ -61,6 +60,13 @@ export async function loadPulseResultsContext(root: string, agentDir: string, pr
     console.error("[pi-api] Unable to read profile Pulse context settings.");
     return undefined;
   }
+  // Optional Pulse tooling must never make the API worker fail to boot.
+  const schema = await import("typebox").catch(() => {
+    console.error("[pi-api] Unable to load the Pulse results tool schema.");
+    return undefined;
+  });
+  if (!schema) return undefined;
+  const { Type } = schema;
   const path = join(root, "pulse.db");
   const snapshot = await queryPulseResults(path, profile, { limit: autoLimit + 1, excerpt: 240, latestPerPulse: true }).then(renderContext).catch(() => {
     console.error("[pi-api] Unable to load recent Pulse results.");

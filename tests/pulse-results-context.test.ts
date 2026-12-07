@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadPulseResultsContext, queryPulseResults } from "../extensions/pulse/results-context.ts";
 import { PulseStore } from "../extensions/pulse/store.ts";
+
+test("the optional Pulse tool does not break worker initialization if its schema package is missing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-pulse-no-schema-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const modulePath = join(root, "results-context.ts");
+  await copyFile(new URL("../extensions/pulse/results-context.ts", import.meta.url), modulePath);
+  const isolated = await import(modulePath) as typeof import("../extensions/pulse/results-context.ts");
+  assert.equal(await isolated.loadPulseResultsContext(root, root, "support"), undefined);
+});
 
 test("injects only the latest finished run per Pulse and provides profile-scoped historical lookup by default", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-pulse-context-"));
