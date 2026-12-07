@@ -329,7 +329,8 @@ Refreshing synchronizes the source and atomically replaces the complete installe
 ### Pulse scheduling
 
 - Create and manage persistent scheduled prompts, reminders, cron jobs, one-time jobs, and heartbeat jobs.
-- Bind scheduled work to the active profile and conversation session.
+- Bind scheduled work to the active profile. The `schedule` tool links a persistent origin conversation when available. From a stateless conversation, the Pulse runs without an origin thread and its result is available in Pulse execution history.
+- Stateless Application calls and OpenAI-compatible completions receive a bounded snapshot of the latest finished run per Pulse for the requested profile, including failures. The read-only `pulse_results` tool can look up further runs by name. This is enabled by default; set `"pulseContext": { "enabled": false }` in the profile settings to disable both. Authorized stateless requests to the same profile share this context, regardless of Application or identity.
 - Pulse results are recorded in every active Application session for the same profile by default. Set `insertIntoApiSession: false` only when that recording is not wanted. This adds context only: it does not invoke an outbound handler or send a message through an Application channel.
 - Persist schedules and execution history in SQLite with WAL support.
 - Start and inspect the scheduler:

@@ -7,6 +7,7 @@ import { prepareAttachments, extractPreparedDocuments } from "./openai-attachmen
 import { CODEX_FILE_API, canAttemptVisualInput, hasNativePdfInput, installCodexFileBridge, type CodexFileBridge } from "./openai-codex-files.ts";
 import { attachmentError, attachmentFailures, classifyProviderFailure, profileModelFailure, providerFailure } from "./openai-errors.ts";
 import { initializeWorkerInfrastructure } from "./worker-infrastructure.ts";
+import { loadPulseResultsContext, pulseResultsToolName } from "../pulse/results-context.ts";
 import { latencyMs, observeModelLatency, type WorkerLatency } from "./latency-trace.ts";
 import { OPENAI_BODY_BYTES, OPENAI_ATTACHMENT_BYTES, OPENAI_TEXT_CHARACTERS } from "../lib/openai-limits.ts";
 import { CompatibilityError, type CompletionRequest, type CompletionResult, type ExecutionEvent, type TokenUsage } from "./openai-contract.ts";
@@ -134,7 +135,7 @@ export type CompatibilityWorkerHooks = {
 export type ResidentExecution = {
   retire?: boolean;
   runtime?: ModelRuntimeType;
-  application?: { sessionPath?: string };
+  application?: { application?: string; sessionPath?: string };
   event?(event: AgentSessionEvent): void;
 };
 
@@ -183,11 +184,18 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
       else if (process.argv[i].startsWith("--extension=")) additionalExtensionPaths.push(process.argv[i].slice("--extension=".length));
     }
     const instructions = [...request.messages.filter((message) => message.role === "system").map((message) => message.content), ...(request.instructions ? [request.instructions] : [])];
+    const application = resident?.application;
+    // Internal profile completions also use an in-memory session, but are not Application requests.
+    const statelessApiCall = !application || (!!application.application && !application.sessionPath);
+    const pulseContext = statelessApiCall && process.env.PI_PROFILE_ROOT
+      ? await loadPulseResultsContext(process.env.PI_PROFILE_ROOT, agentDir, request.profile)
+      : undefined;
     const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, additionalExtensionPaths,
       extensionFactories: [
         { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "on" }) },
         { name: "tool-search", builtin: true, factory: createToolSearchExtension() },
         { name: "mcp", builtin: true, factory: createMcpExtension() },
+        ...(pulseContext ? [{ name: "pulse-results-context", builtin: true, factory: pulseContext }] : []),
         ...(hooks ? [hooks.factory] : []),
       ],
       ...(instructions.length ? { appendSystemPrompt: instructions } : {}) });
@@ -243,6 +251,8 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
     }
     if (restoredInputs.length) session.refreshContext();
     await session.bindExtensions({ mode: "rpc", onError: () => { if (resident) resident.retire = true; process.stderr.write("OpenAI worker extension failed.\n"); } });
+    // The profile's Pulse context setting controls this built-in lookup, independently of the optional-tool allowlist.
+    if (pulseContext) session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), pulseResultsToolName])]);
     if (request.messages.some((message) => message.documents?.length) || (session.model?.api === CODEX_FILE_API && (hooks || request.messages.some((message) => message.images?.length)))) nativeFiles = installCodexFileBridge(session, request, controller.signal, { toolImages: !!hooks });
     if (hooks) await hooks.started(session, request, host ?? await import("@earendil-works/pi-coding-agent"));
     if (resident || hooks?.clientToolPrefix) {

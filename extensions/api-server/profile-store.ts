@@ -15,7 +15,7 @@ type SkillSources = { shared?: boolean; profile?: boolean };
 type SkillResourceSource = "shared" | "profile" | "package";
 export type ProfileMetadata = { description: string; tags: string[] };
 type ProfilePolicy = Partial<Record<PolicyKey, string[]>> & Partial<ProfileMetadata> & { clientTools?: { enabled?: boolean; allowedTools?: string[]; timeoutMs?: number; maxCalls?: number }; skillSources?: SkillSources; contextMemory?: { mode: "none" } | { mode: "file"; target: "profile" | "identity" } | { mode: "handler"; handler: string } };
-export type ProfileSettings = Record<string, unknown> & { profile?: ProfilePolicy; sandbox?: boolean };
+export type ProfileSettings = Record<string, unknown> & { profile?: ProfilePolicy; sandbox?: boolean; pulseContext?: { enabled?: boolean } };
 export type Resource = { name: string; kind: ResourceKind; path?: string; source: "builtin" | "shared" | "profile" | "extension" | "package"; package?: string; enabled: boolean; protected?: boolean };
 export type Package = { name: string; version?: string; description?: string; enabled: boolean; installed: boolean };
 

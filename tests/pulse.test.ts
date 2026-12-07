@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { PulseStore, pulseId } from "../extensions/pulse/store.ts";
-import { createPulseSession, profileModelArgs, pulseMessage, pulseSessionId } from "../extensions/pulse/index.ts";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { PulseStore, pulseId, type Pulse } from "../extensions/pulse/store.ts";
+import pulseExtension, { createPulseSession, executePulse, profileModelArgs, pulseMessage, pulseSessionId } from "../extensions/pulse/index.ts";
 
 async function withStore(run: (path: string, store: PulseStore) => void | Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), "pi-pulse-")), path = join(directory, "pulse.db");
@@ -56,6 +56,76 @@ test("appends an internal non-empty completion contract to every Pulse prompt", 
   assert.match(message, /Previous heartbeat state \(private\):\nPrevious result\./);
   assert.match(message, /always return a non-empty final response/);
   assert.match(message, /do not send it to an external recipient/);
+});
+
+test("runs schedules from in-memory sessions without a thread and preserves persistent thread handling", async () => {
+  await withStore(async (path, store) => {
+    const directory = dirname(path);
+    const sessions = join(directory, "profiles", "support", "sessions");
+    await mkdir(sessions, { recursive: true });
+    const oldRoot = process.env.PI_PROFILE_ROOT, oldProfile = process.env.PI_ACTIVE_PROFILE, oldEntry = process.argv[1];
+    process.env.PI_PROFILE_ROOT = directory;
+    process.env.PI_ACTIVE_PROFILE = "support";
+    try {
+      // Keep registration from starting a background Tick; claim and run jobs here instead.
+      await writeFile(join(directory, "pulse-tick.state.json"), JSON.stringify({ pid: process.pid }));
+      const fakeCli = join(directory, "pulse-cli.cjs");
+      await writeFile(fakeCli, 'console.log(process.argv.slice(2, 4).join(" "));');
+      process.argv[1] = fakeCli;
+      type ScheduleTool = { execute(id: string, params: Record<string, string | boolean>, signal: undefined, update: undefined, context: { sessionManager: SessionManager }): Promise<{ content: { text: string }[]; details: Pulse; isError?: boolean }> };
+      let tool: ScheduleTool | undefined;
+      await pulseExtension({ on() {}, registerTool(value: ScheduleTool) { tool = value; } } as unknown as ExtensionAPI);
+      assert.ok(tool);
+      const schedule = tool;
+      const runAt = new Date(Date.now() + 60_000).toISOString();
+      const params = { action: "create", description: "Test Pulse", schedule: `@once:${runAt}`, prompt: "Test task", insertIntoApiSession: false };
+      const create = (name: string, sessionManager: SessionManager) => schedule.execute(name, { ...params, name }, undefined, undefined, { sessionManager });
+
+      const stateless = SessionManager.inMemory(directory);
+      assert.ok(stateless.getSessionId());
+      const detached = await create("stateless-pulse", stateless);
+      assert.equal(detached.isError, undefined);
+      assert.equal(detached.details.thread_session_id, "");
+      assert.match(detached.content[1].text, /execution history/);
+
+      const persistent = SessionManager.create(directory, sessions);
+      const file = persistent.getSessionFile();
+      assert.ok(file);
+      await assert.rejects(readFile(file), { code: "ENOENT" });
+      const linked = await create("persistent-pulse", persistent);
+      assert.equal(linked.isError, undefined);
+      assert.equal(linked.details.thread_session_id, persistent.getSessionId());
+      persistent.appendMessage({ role: "user", content: "Schedule a test", timestamp: Date.now() });
+
+      const missing = SessionManager.create(directory, sessions);
+      const orphaned = await create("missing-thread-pulse", missing);
+      assert.equal(orphaned.details.thread_session_id, missing.getSessionId());
+
+      const owner = "test-tick";
+      const claimed = store.claimDue(runAt, owner);
+      assert.equal(claimed.length, 3);
+      for (const job of claimed) await executePulse(store, job, owner);
+
+      for (const name of ["stateless-pulse", "persistent-pulse"]) {
+        const [run] = store.runs("support", name, runAt, runAt);
+        assert.equal(run.status, "success");
+        assert.ok(run.sessionId);
+        assert.equal(run.response, "profile support");
+        assert.equal(store.get(name, "support")?.result, "profile support");
+      }
+      const entries = SessionManager.open(file, sessions, directory).getEntries();
+      assert.ok(entries.some((entry) => entry.type === "custom_message" && entry.customType === "pulse" && entry.content === "[Pulse: persistent-pulse]\nprofile support"));
+      const [failed] = store.runs("support", "missing-thread-pulse", runAt, runAt);
+      assert.equal(failed.status, "error");
+      assert.equal(failed.sessionId, null);
+      assert.equal(failed.error, `Thread session '${missing.getSessionId()}' was not found for profile 'support'.`);
+    } finally {
+      if (oldRoot === undefined) delete process.env.PI_PROFILE_ROOT; else process.env.PI_PROFILE_ROOT = oldRoot;
+      if (oldProfile === undefined) delete process.env.PI_ACTIVE_PROFILE; else process.env.PI_ACTIVE_PROFILE = oldProfile;
+      process.argv[1] = oldEntry;
+      store.close();
+    }
+  });
 });
 
 test("records Pulse results in active API sessions by default unless disabled explicitly", async () => {

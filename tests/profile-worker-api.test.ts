@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { PulseStore } from "../extensions/pulse/store.ts";
 const cli = process.env.PI_OPENAI_TEST_CLI;
 
 test("HTTP compatibility and Direct share a resident profile process, preserve stateful transcripts, SSE and ack webhooks", { skip: !cli, timeout: 90_000 }, async (t) => {
@@ -15,6 +16,17 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
   // Optional installed npm dependencies belong to the shared runtime, not the
   // profile. The sandbox grants this runtime tree read-only, as in production.
   if (process.env.PI_OPENAI_TEST_RUNTIME_NPM_DIR) await symlink(process.env.PI_OPENAI_TEST_RUNTIME_NPM_DIR, join(root, "npm"), "dir");
+  const pulses = new PulseStore(join(root, "pulse.db"));
+  const seedPulse = (name: string, owner: string, result: string, failed = false) => {
+    pulses.create({ name, description: "Fixture", schedule: "0 0 * * *", prompt: "Fixture", profile: owner, thread_session_id: "" });
+    const [claimed] = pulses.claimDue("2099-01-01T00:00:00.000Z");
+    if (failed) pulses.fail(claimed.pulse, claimed.runId, result); else pulses.complete(claimed.pulse, claimed.runId, result);
+    pulses.setEnabled(name, false, owner);
+  };
+  seedPulse("support-report", "support", "SUPPORT_PULSE_RESULT");
+  seedPulse("support-reminder", "support", "SUPPORT_PULSE_ERROR", true);
+  seedPulse("neighbor-report", "neighbor", "NEIGHBOR_PULSE_SECRET");
+  pulses.close();
   const ownFile = join(profile, "own.txt"), neighborFile = join(root, "profiles", "neighbor", "private.txt");
   await mkdir(join(root, "profiles", "neighbor"), { recursive: true });
   await writeFile(ownFile, "OWN_WORKSPACE_DATA"); await writeFile(neighborFile, "NEIGHBOR_WORKSPACE_SECRET");
@@ -40,6 +52,10 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (delta: unknown, finish_reason: unknown, usage?: unknown) => res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}) })}\n\n`);
     const messages = JSON.stringify(body.messages);
+    if (!body.messages.some((message: any) => message.role === "tool") && messages.includes("PULSE_LOOKUP_PROBE")) {
+      frame({ role: "assistant", tool_calls: [{ index: 0, id: "pulse_lookup", type: "function", function: { name: "pulse_results", arguments: '{"name":"support-reminder"}' } }] }, null);
+      frame({}, "tool_calls"); res.end("data: [DONE]\n\n"); return;
+    }
     if (!body.messages.some((message: any) => message.role === "tool") && /READ_(OWN|NEIGHBOR|SKILL)_PROBE/.test(messages)) {
       const tools = [{ index: 0, id: "probe_read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: messages.includes("READ_SKILL_PROBE") ? skillFile : messages.includes("READ_OWN_PROBE") ? ownFile : neighborFile }) } }];
       if (messages.includes("BASH_PREVIEW_PROBE")) tools.push({ index: 1, id: "probe_bash", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf PRIVATE_BASH_OUTPUT_MARKER; exit 7", timeout: 5 }) } });
@@ -125,6 +141,9 @@ export default function(pi) {
   const coldMs = performance.now() - coldStart;
   const firstPid = pid(); assert.ok(firstPid);
   assert.ok(wire().includes("EXTERNAL_EXTENSION_LOADED"));
+  assert.match(wire(), /SUPPORT_PULSE_RESULT/);
+  assert.match(wire(), /SUPPORT_PULSE_ERROR/);
+  assert.doesNotMatch(wire(), /NEIGHBOR_PULSE_SECRET/);
   if (process.env.PI_OPENAI_TEST_NONO === "1") assert.ok(wire().includes("EXTERNAL_WRITABLE=false"));
   const warmStart = performance.now();
   const chatStream = await post("/v1/chat/completions", { model: "support", stream: true, messages: [{ role: "user", content: "WARM_CHAT_MARKER" }] });
@@ -134,6 +153,7 @@ export default function(pi) {
   const response = await post("/v1/responses", { model: "support", input: "RESPONSES_MARKER", stream: true }, "POST", 200, true);
   const warmId = traceId!; assert.ok(response.includes(warmId));
   assert.ok(response.includes("response.completed")); assert.equal(pid(), firstPid); assert.ok(!wire().includes("CHAT_MARKER"));
+  assert.match(wire(), /SUPPORT_PULSE_RESULT/);
   const logsUrl = `http://127.0.0.1:${address.port}/api/openai-api-logs?profile=support`;
   assert.equal((await fetch(logsUrl)).status, 401);
   const listCallLogs = () => fetch(logsUrl, { headers: { authorization: "Bearer fixture-token" } }).then(async (res) => {
@@ -169,6 +189,7 @@ export default function(pi) {
   assert.equal(first.response, "Fixture answer"); assert.equal(pid(), firstPid); assert.ok(wire().includes("IDENTITY=alice;TURNS=1")); assert.ok(wire().includes("APP_DIRECT_SECRET_MARKER"));
   await post("/api/message/app/fixture", { identityKey: "alice", message: "LATER_DIRECT_API_MARKER", contextMemory: "SECOND_APP_MEMORY_SECRET" });
   assert.ok(wire().includes("SECOND_APP_MEMORY_SECRET")); assert.ok(!wire().includes("APP_DIRECT_SECRET_MARKER"));
+  assert.doesNotMatch(wire(), /SUPPORT_PULSE_(RESULT|ERROR)/);
   const beforeStateless = await readdir(join(profile, "sessions"), { recursive: true });
   for (const entry of beforeStateless.filter((path) => path.endsWith(".jsonl"))) {
     const transcript = await readFile(join(profile, "sessions", entry), "utf8");
@@ -178,6 +199,10 @@ export default function(pi) {
   const withoutTool = await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", history: [{ role: "user", content: "CALLER_HISTORY_MARKER" }], message: "STATELESS_API_MARKER" });
   assert.ok(!wire().includes("APP_DIRECT_SECRET_MARKER"));
   assert.ok(wire().includes("CALLER_HISTORY_MARKER")); assert.ok(!wire().includes("STATEFUL_API_MARKER")); assert.equal(pid(), firstPid);
+  assert.match(wire(), /SUPPORT_PULSE_RESULT/);
+  assert.doesNotMatch(wire(), /NEIGHBOR_PULSE_SECRET/);
+  await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", message: "PULSE_LOOKUP_PROBE" });
+  assert.match(JSON.stringify(calls.at(-1).messages.filter((message: any) => message.role === "tool")), /SUPPORT_PULSE_ERROR/);
   const withTool = await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", message: "READ_SKILL_PROBE" });
   assert.equal(withTool.sessionId, withoutTool.sessionId);
   assert.match(wire(), /PRIVATE_SKILL_CONTENT_MARKER/);
@@ -205,7 +230,9 @@ export default function(pi) {
   await post("/api/applications", { name: "Ack fixture", slug: "ack-fixture", responseMode: "ack" }, "POST", 201);
   await post("/api/applications/ack-fixture/identity-mappings/alice", { profile: "support", sessionPrefix: "alice" }, "PUT");
   await post("/api/message/app/ack-fixture", { identityKey: "alice", sessionType: "stateless", message: "ACK_API_MARKER", responseWebhookUrl: `http://127.0.0.1:${port}/webhook` }, "POST", 202);
-  assert.equal((await delivered).response, "Fixture answer");
+  const ackTimeout = AbortSignal.timeout(15_000);
+  const ack = await Promise.race([delivered, new Promise<never>((_, reject) => ackTimeout.addEventListener("abort", () => reject(new Error(`Fixture webhook was not delivered: ${diagnostics}`)), { once: true }))]);
+  assert.equal(ack.response, "Fixture answer");
   await post("/v1/responses", { model: "support", input: "AFTER_APP_MARKER" });
   assert.ok(wire().includes("IDENTITY=none;TURNS=1")); assert.ok(!wire().includes("STATEFUL_API_MARKER"));
   await post("/api/message/app/fixture", { identityKey: "alice", sessionType: "stateless", message: "DIRTY_JOB_MARKER" });
@@ -247,6 +274,10 @@ export default function(pi) {
   await post("/v1/responses", { model: "support", input: "AFTER_QUOTA_FAILURE" });
   const settingsPath = join(profile, "settings.json");
   const originalSettings = await readFile(settingsPath, "utf8");
+  await writeFile(settingsPath, JSON.stringify({ ...JSON.parse(originalSettings), pulseContext: { enabled: false } }));
+  await post("/v1/responses", { model: "support", input: "PULSE_OPT_OUT_PROBE" });
+  assert.doesNotMatch(wire(), /SUPPORT_PULSE_(RESULT|ERROR)|pulse_results/);
+  assert.ok(!calls.at(-1).tools.some((tool: any) => tool.function.name === "pulse_results"));
   const beforeUnavailable = calls.length;
   await writeFile(settingsPath, JSON.stringify({ ...JSON.parse(originalSettings), defaultModel: "PRIVATE_MISSING_MODEL_MARKER" }));
   const unavailable = await post(`/profile/support/api/sessions/${first.sessionId}/chat/stream`, { message: "MODEL_UNAVAILABLE_MARKER" });

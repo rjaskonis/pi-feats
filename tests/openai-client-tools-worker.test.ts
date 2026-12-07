@@ -11,6 +11,7 @@ import { ClientToolsRuntime } from "../extensions/api-server/openai-client-runti
 import { ProfileWorkerRuntime } from "../extensions/api-server/profile-worker-runtime.ts";
 import { registerCompatibilityRoutes } from "../extensions/api-server/openai-routes.ts";
 import { pngDataUrl } from "./fixtures/openai-attachments.ts";
+import { PulseStore } from "../extensions/pulse/store.ts";
 
 const cli = process.env.PI_OPENAI_TEST_CLI;
 for (const resident of [false, true]) for (const mode of ["parallel", "sequential", "codex", "blocked", "truncated", "collision", "failed"] as const) test(`Responses client file tools resume the same ${resident ? "resident" : "dedicated"} ${mode} Nono worker without replaying internal actions`, { skip: !cli, timeout: 90_000 }, async (t) => {
@@ -19,6 +20,13 @@ for (const resident of [false, true]) for (const mode of ["parallel", "sequentia
   const wireTool = mode === "collision" ? "internal_once" : "view_file";
   const policy = { enabled: true, allowedTools: [wireTool], timeoutMs: 30000 };
   const diagnostics = mode === "sequential";
+  if (diagnostics) {
+    const pulses = new PulseStore(join(root, "pulse.db"));
+    pulses.create({ name: "client-tool-pulse", description: "Fixture", schedule: "0 0 * * *", prompt: "Fixture", profile: "support", thread_session_id: "" });
+    const [run] = pulses.claimDue("2099-01-01T00:00:00.000Z");
+    pulses.complete(run.pulse, run.runId, "CLIENT_PULSE_FIXTURE");
+    pulses.close();
+  }
   const settings = { defaultProvider: "fixture", defaultModel: "fixture", defaultThinkingLevel: "off", transport: "sse", retry: { enabled: false }, compaction: { enabled: false }, sandbox: process.env.PI_OPENAI_TEST_NONO === "1", profile: { enabledTools: ["internal_once"], clientTools: policy, ...(diagnostics ? { agentActivity: { diagnostics: { [`client:${wireTool}`]: { arguments: ["file_id"], result: ["text"] } } } } : {}) } };
   await writeFile(join(profile, "settings.json"), JSON.stringify(settings));
   await writeFile(join(profile, "SOUL.md"), "Preserve the profile policy. Never expose internal tool output.");
@@ -34,6 +42,7 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
       const encoded = Buffer.concat(chunks);
       const raw = req.headers["content-encoding"] === "zstd" ? (zlib as any).zstdDecompressSync(encoded) : encoded;
       const body = JSON.parse(raw.toString()); calls.push(body);
+      if (diagnostics) assert.equal(JSON.stringify(body.messages).split("CLIENT_PULSE_FIXTURE").length - 1, 1);
       assert.ok(body.tools.some((tool: any) => (tool.function?.name ?? tool.name) === "internal_once"));
       assert.ok(body.tools.some((tool: any) => (tool.function?.name ?? tool.name) === "client__view_file"));
       assert.ok((body.instructions ?? body.messages?.[0].content).includes("Preserve the profile policy"));
