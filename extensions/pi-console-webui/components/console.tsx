@@ -63,13 +63,7 @@ function Settings({ profile, initial }: { profile: string; initial?: { settings:
     if (initial) { setValue(JSON.stringify(initial.settings, null, 2)); return; }
     getJson<{ settings: unknown }>(`profiles/${profile}/settings`).then(({ settings }) => setValue(JSON.stringify(settings, null, 2))).catch((cause) => setNotice(cause.message));
   }, [profile, initial]);
-  let draft: (Record<string, unknown> & { pulseContext?: { enabled?: boolean } }) | undefined;
-  try { const parsed = JSON.parse(value); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) draft = parsed; } catch { /* The JSON editor can temporarily contain incomplete JSON. */ }
   return <Card><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>settings.json</CardTitle><p className="text-sm text-zinc-500">Syntax-highlighted JSON editor</p></div><Button onClick={async () => { try { await request(`profiles/${profile}/settings`, { method: "PUT", body: value }); setNotice(""); toast("Settings saved."); } catch (cause) { setNotice((cause as Error).message); } }} className="!bg-[#2bbb77] hover:!bg-[#249b63]" title="Save settings"><Save size={17}/></Button></div>
-    <div className="mt-4 flex items-center gap-3 rounded-lg border border-zinc-200 p-3">
-      <Switch aria-label="Include Pulse results in stateless requests" disabled={!draft} checked={draft?.pulseContext?.enabled !== false} onCheckedChange={(enabled) => { if (draft) setValue(JSON.stringify({ ...draft, pulseContext: { ...draft.pulseContext, enabled } }, null, 2)); }}/>
-      <div><p className="text-sm font-medium">Include Pulse results in stateless requests</p><p className="text-sm text-zinc-500">Enabled by default. Any authorized stateless caller using this profile can access its Pulse results. Save settings to apply.</p></div>
-    </div>
     {notice && <p className="mt-3 text-sm text-amber-700">{notice}</p>}<div className="mt-4 overflow-hidden rounded-lg border border-zinc-200"><CodeMirror value={value} height="520px" extensions={[jsonLanguage()]} onChange={setValue}/></div></Card>;
 }
 type Guardrail = { name: string; stage: "input" | "pre_tool" | "post_tool" | "output"; mode: "transform" | "evaluate" | "reflect"; order: number; file: string; enabled: boolean };

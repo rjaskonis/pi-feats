@@ -704,6 +704,21 @@ export async function startApiServer(options: ServerOptions): Promise<FastifyIns
       if (!guard(request, reply)) return;
       return { settings: await api.profiles.readSettings(profileName(request)) };
     });
+    const pulseContextPath = "/api/profiles/:profile/settings/pulse-context";
+    server.get<{ Params: { profile: string } }>(pulseContextPath, async (request, reply) => {
+      if (!guard(request, reply)) return;
+      const settings = await api.profiles.readSettings(profileName(request));
+      return { enabled: settings.pulseContext?.enabled !== false };
+    });
+    server.put<{ Params: { profile: string } }>(pulseContextPath, async (request, reply) => {
+      if (!guard(request, reply)) return;
+      const { enabled } = objectBody(request.body);
+      if (typeof enabled !== "boolean") return apiError(reply, 400, "BAD_REQUEST", "enabled must be a boolean.");
+      const profile = profileName(request);
+      const settings = await api.profiles.readSettings(profile);
+      await api.profiles.writeSettings(profile, { ...settings, pulseContext: { ...settings.pulseContext, enabled } });
+      return { enabled };
+    });
     server.put<{ Params: { profile: string } }>("/api/profiles/:profile/settings", async (request, reply) => {
       if (!guard(request, reply)) return;
       const settings = objectBody(request.body) as ProfileSettings;
