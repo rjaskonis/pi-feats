@@ -143,9 +143,36 @@ test("active requests and queued reservations do not expire; queued cancellation
   await first; await third; assert.equal(f.launches, 1);
 });
 
+test("an activity logging failure does not cancel an otherwise successful reply", async (t) => {
+  const f = await fixture(t);
+  const request = normalizeRequest({ model: "support", input: "activity" }, "responses");
+  let attempts = 0;
+  const result = await f.runtime.execute("support", { request }, async () => {}, new AbortController().signal, () => {
+    attempts++;
+    throw new Error("Diagnostic sink unavailable");
+  });
+  assert.equal(attempts, 1);
+  assert.match(result.text, /^activity:\d+$/);
+  await f.run();
+  assert.equal(f.launches, 1);
+});
+
+test("returns an already validated reply when the worker exits before the idle handshake", async (t) => {
+  const f = await fixture(t);
+  const result = await f.run("exit-after-result");
+  assert.match(result.text, /^exit-after-result:\d+$/);
+  assert.equal(f.launches, 1, "must not replay the request");
+  assert.equal(f.runtime.size, 0);
+  assert.match(f.warnings.join("\n"), /stage=after_result exitCode=2/);
+  assert.ok((await f.run()).text);
+  assert.equal(f.launches, 2);
+});
+
 test("crash, active cancellation and shutdown fail without replay and reap processes", async (t) => {
   const f = await fixture(t);
   await assert.rejects(f.run("crash"), (error: any) => error.code === "worker_transport_error" && !error.message.includes("secret"));
+  assert.match(f.warnings.join("\n"), /stage=executing exitCode=2/);
+  assert.doesNotMatch(f.warnings.join("\n"), /secret-provider-key/);
   assert.equal(f.launches, 1); await f.run(); assert.equal(f.launches, 2);
   const controller = new AbortController();
   await assert.rejects(f.runtime.execute("support", { request: normalizeRequest({ model: "support", input: "hang" }, "responses") }, async (event) => { if (event.type === "ready") controller.abort(); }, controller.signal), (error: any) => error.name === "AbortError");

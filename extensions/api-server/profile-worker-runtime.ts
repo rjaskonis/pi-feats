@@ -39,7 +39,7 @@ class Worker {
   version: string;
   private initialized = false;
   private readonly startupVersion?: () => Promise<string>;
-  constructor(launch: ClientLaunch, version: string, startupVersion?: () => Promise<string>) {
+  constructor(launch: ClientLaunch, version: string, startupVersion?: () => Promise<string>, warn?: (message: string) => void) {
     this.version = version; this.startupVersion = startupVersion;
     this.child = spawn(launch.command, launch.args, { cwd: launch.cwd, env: { ...launch.env, PI_PROFILE_WORKER: "1" }, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
     this.child.stdin.on("error", () => this.stop());
@@ -58,15 +58,27 @@ class Worker {
     });
     this.reader = this.read().catch(() => this.stop());
     this.done = new Promise<void>((resolve) => {
-      const ended = () => {
+      const ended = (code: number | null, signal: NodeJS.Signals | null, spawnFailed = false) => {
         this.closed = true;
-        this.pending?.reject(failure()); this.pending = undefined;
+        const pending = this.pending;
+        this.pending = undefined;
         if (this.timer) clearTimeout(this.timer);
         if (this.killTimer) clearTimeout(this.killTimer);
         this.kill(true); resolve();
+        if (!pending) return;
+        // A normal completion result has already passed stream and usage validation.
+        // If only the idle handshake was lost, return that answer and retire the worker.
+        // Cancellation and protocol errors clear pending in stop() and cannot reach here.
+        const result = this.clientFrame ? undefined : pending.result;
+        const error = this.clientFrame ? undefined : pending.error;
+        if (pending.trace) pending.trace.retired = true;
+        if (result) pending.resolve(result);
+        else pending.reject(error ?? failure());
+        const stage = result ? "after_result" : error ? "after_failure" : pending.ready ? "executing" : "starting";
+        warn?.(`[pi-api] Profile worker exited with a request pending: pid=${this.child.pid ?? "unknown"} stage=${stage} exitCode=${code ?? "none"} signal=${signal ?? "none"} spawnFailed=${spawnFailed}.`);
       };
-      this.child.once("error", ended);
-      this.child.once("close", () => { void this.reader.finally(ended); });
+      this.child.once("error", () => ended(null, null, true));
+      this.child.once("close", (code, signal) => { void this.reader.finally(() => ended(code, signal)); });
     });
   }
   get alive(): boolean { return !this.closed; }
@@ -165,7 +177,10 @@ class Worker {
           if (Buffer.byteLength(p.text) > 16 * 1024 * 1024) throw failure();
           await p.emit({ type: "text", delta: value.delta });
         } else if (value.type === "latency" && p.trace) p.trace.execution = readWorkerLatency(value.metrics);
-        else if (value.type === "activity") p.activity?.(value.event);
+        else if (value.type === "activity") {
+          // Optional diagnostics must not abort the reply or poison the worker lane.
+          try { p.activity?.(value.event); } catch { p.activity = undefined; }
+        }
         else if (value.type === "result") {
           const r = value.result;
           if (!p.ready || !r || r.text !== p.text || !["stop", "length"].includes(r.finishReason) || !r.usage || ["input", "output", "cached", "reasoning"].some((key) => !Number.isFinite(r.usage[key]) || r.usage[key] < 0)) throw failure();
@@ -312,7 +327,7 @@ export class ProfileWorkerRuntime {
         signal.throwIfAborted();
         if (this.closed) throw failure();
         if (launchSignal.aborted) throw failure();
-        const worker = lane.worker = new Worker(launch, version, this.options.version ? () => this.options.version!(profile) : undefined);
+        const worker = lane.worker = new Worker(launch, version, this.options.version ? () => this.options.version!(profile) : undefined, this.options.warn);
         this.workers.add(worker); void worker.done.then(() => this.workers.delete(worker));
       }
       if (trace) trace.launcherPid = lane.worker.child.pid;

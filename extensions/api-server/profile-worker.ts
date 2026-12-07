@@ -69,15 +69,18 @@ export async function runProfileWorker(host: typeof import("@earendil-works/pi-c
       if (app.directContextMemory !== undefined) process.env.PI_APPLICATION_DIRECT_CONTEXT_MEMORY = Buffer.from(app.directContextMemory).toString("base64url");
     }
     resident.application = app;
+    const writeActivity = (event: unknown) => {
+      try { write({ type: "activity", event }); } catch { /* Optional diagnostics must not interrupt execution. */ }
+    };
     resident.event = app ? (event) => {
       const e = event as any;
       if (e.type === "message_update" && ["thinking_start", "thinking_delta", "thinking_end"].includes(e.assistantMessageEvent?.type)) {
-        write({ type: "activity", event: { type: e.type, assistantMessageEvent: { type: e.assistantMessageEvent.type, contentIndex: e.assistantMessageEvent.contentIndex } } });
+        writeActivity({ type: e.type, assistantMessageEvent: { type: e.assistantMessageEvent.type, contentIndex: e.assistantMessageEvent.contentIndex } });
       }
       // Activity only: do not duplicate complete messages or expose tool results
       // and thinking contents through the control channel.
       if (["agent_start", "agent_settled", "tool_execution_update"].includes(event.type)) {
-        write({ type: "activity", event: { type: e.type, toolCallId: e.toolCallId, toolName: e.toolName, parentToolCallId: e.parentToolCallId, isError: e.isError } });
+        writeActivity({ type: e.type, toolCallId: e.toolCallId, toolName: e.toolName, parentToolCallId: e.parentToolCallId, isError: e.isError });
       }
     } : undefined;
     const hooks: CompatibilityWorkerHooks = {
