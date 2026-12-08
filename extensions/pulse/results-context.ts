@@ -60,13 +60,6 @@ export async function loadPulseResultsContext(root: string, agentDir: string, pr
     console.error("[pi-api] Unable to read profile Pulse context settings.");
     return undefined;
   }
-  // Optional Pulse tooling must never make the API worker fail to boot.
-  const schema = await import("typebox").catch(() => {
-    console.error("[pi-api] Unable to load the Pulse results tool schema.");
-    return undefined;
-  });
-  if (!schema) return undefined;
-  const { Type } = schema;
   const path = join(root, "pulse.db");
   const snapshot = await queryPulseResults(path, profile, { limit: autoLimit + 1, excerpt: 240, latestPerPulse: true }).then(renderContext).catch(() => {
     console.error("[pi-api] Unable to load recent Pulse results.");
@@ -85,11 +78,15 @@ export async function loadPulseResultsContext(root: string, agentDir: string, pr
       label: "Look up Pulse results",
       description: "Read this profile's completed Pulse runs when the user asks what happened to a scheduled task. Filter by a full or partial Pulse name. Omit the name to list the latest run of each Pulse. This does not run or modify schedules.",
       exposure: "model-only",
-      parameters: Type.Object({
-        name: Type.Optional(Type.String({ maxLength: 64, description: "Full or partial Pulse name." })),
-        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000, description: "Result offset for pagination; use nextOffset from the previous lookup." })),
-      }),
-      async execute(_id, params) {
+      // The API worker imports this module directly, outside Pi's extension module mapping.
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", maxLength: 64, description: "Full or partial Pulse name." },
+          offset: { type: "integer", minimum: 0, maximum: 10_000, description: "Result offset for pagination; use nextOffset from the previous lookup." },
+        },
+      },
+      async execute(_id, params: { name?: string; offset?: number }) {
         try {
           const name = params.name?.trim() || undefined;
           const offset = params.offset ?? 0;

@@ -1,27 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadPulseResultsContext, queryPulseResults } from "../extensions/pulse/results-context.ts";
 import { PulseStore } from "../extensions/pulse/store.ts";
 
-test("the optional Pulse tool does not break worker initialization if its schema package is missing", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-pulse-no-schema-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const modulePath = join(root, "results-context.ts");
-  await copyFile(new URL("../extensions/pulse/results-context.ts", import.meta.url), modulePath);
-  const isolated = await import(modulePath) as typeof import("../extensions/pulse/results-context.ts");
-  assert.equal(await isolated.loadPulseResultsContext(root, root, "support"), undefined);
-});
-
-test("injects only the latest finished run per Pulse and provides profile-scoped historical lookup by default", async () => {
+test("injects the latest finished run per Pulse and provides profile-scoped lookup without TypeBox", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-pulse-context-"));
   const agentDir = join(root, "profiles", "support"), path = join(root, "pulse.db");
   const store = new PulseStore(path);
   try {
     await mkdir(agentDir, { recursive: true });
+    const modulePath = join(root, "results-context.ts");
+    await copyFile(new URL("../extensions/pulse/results-context.ts", import.meta.url), modulePath);
+    assert.throws(() => createRequire(modulePath).resolve("typebox"), { code: "MODULE_NOT_FOUND" });
+    const isolated = await import(modulePath) as typeof import("../extensions/pulse/results-context.ts");
     const create = (name: string, profile: string) => store.create({ name, description: "Fixture", schedule: "0 0 * * *", prompt: "Fixture", profile, thread_session_id: "" });
     create("support-report", "support");
     const [old] = store.claimDue("2099-01-01T00:00:00.000Z");
@@ -46,7 +42,7 @@ test("injects only the latest finished run per Pulse and provides profile-scoped
 
     const hooks = new Map<string, (event: any) => any>();
     let tool: { execute(id: string, params: { name?: string; offset?: number }): Promise<{ details: { runs: Array<{ runId: string; excerpt: string }>; nextOffset: number | null } }> } | undefined;
-    const factory = await loadPulseResultsContext(root, agentDir, "support");
+    const factory = await isolated.loadPulseResultsContext(root, agentDir, "support");
     assert.ok(factory);
     await factory({ on(event: string, hook: (value: any) => any) { hooks.set(event, hook); }, registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI);
     assert.ok(tool);
@@ -67,7 +63,7 @@ test("injects only the latest finished run per Pulse and provides profile-scoped
     const second = await tool.execute("lookup", { offset: first.details.nextOffset });
     assert.ok(second.details.runs.every(({ runId }) => !first.details.runs.some((entry) => entry.runId === runId)));
     await writeFile(join(agentDir, "settings.json"), JSON.stringify({ pulseContext: { enabled: false } }));
-    assert.equal(await loadPulseResultsContext(root, agentDir, "support"), undefined);
+    assert.equal(await isolated.loadPulseResultsContext(root, agentDir, "support"), undefined);
   } finally {
     store.close();
     await rm(root, { recursive: true, force: true });
