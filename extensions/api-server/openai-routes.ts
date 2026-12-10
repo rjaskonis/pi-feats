@@ -5,6 +5,7 @@ import type { AgentActivitySink } from "../lib/agent-activity-types.ts";
 import type { CallStage, OpenAICallDetail, OpenAICallLog } from "../lib/openai-call-log-types.ts";
 import { randomUUID } from "node:crypto";
 import { handleClientToolResponse } from "./openai-client-routes.ts";
+import { startSseKeepalive } from "./openai-sse-keepalive.ts";
 import { LATENCY_ID_HEADER, LATENCY_TRACE_HEADER, latencyMs, type LatencyRecord, type LatencyTrace } from "./latency-trace.ts";
 import type { ClientToolsRuntime } from "./openai-client-runtime.ts";
 import { OPENAI_BODY_BYTES } from "../lib/openai-limits.ts";
@@ -104,6 +105,7 @@ export function registerCompatibilityRoutes(server: FastifyInstance, backend: Co
         if (trace) reply.header(LATENCY_ID_HEADER, id);
         let outcome: LatencyRecord["outcome"] = "error";
         let streaming = false, sequence = 0, partial = "";
+        let stopKeepalive: (() => void) | undefined;
         const data = (value: unknown) => writeSse(reply, `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`, controller.signal);
         const event = (type: string, value: Record<string, unknown>) => writeSse(reply, `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...value })}\n\n`, controller.signal);
         const chunk = (delta: Record<string, unknown>, finishReason: string | null = null) => ({ id, object: "chat.completion.chunk", created, model: input.profile, choices: [{ index: 0, delta, logprobs: null, finish_reason: finishReason }], ...(input.includeUsage ? { usage: null } : {}) });
@@ -117,6 +119,7 @@ export function registerCompatibilityRoutes(server: FastifyInstance, backend: Co
             for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) reply.raw.setHeader(name, value);
             reply.raw.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
             reply.raw.flushHeaders(); streaming = true;
+            stopKeepalive = startSseKeepalive(reply.raw, controller.signal);
             if (protocol === "chat") await data(chunk({ role: "assistant", content: "" }));
             else {
               const response = responseObject(input, id, created, []);
@@ -138,6 +141,7 @@ export function registerCompatibilityRoutes(server: FastifyInstance, backend: Co
           await backend.validateProfile(input.profile);
           call?.stage("execution");
           const result = await backend.execute(input, emit, controller.signal, trace, call?.activity.record);
+          stopKeepalive?.();
           const chatResponse = () => ({ id, object: "chat.completion", created, model: input.profile, choices: [{ index: 0, message: { role: "assistant", content: result.text, refusal: null }, logprobs: null, finish_reason: result.finishReason }] });
           const resultItem = () => outputMessage(itemId, result.text, result.finishReason === "length" ? "incomplete" : "completed");
           if (!input.stream) {
@@ -167,6 +171,7 @@ export function registerCompatibilityRoutes(server: FastifyInstance, backend: Co
           reply.raw.end();
           outcome = "success";
         } catch (error) {
+          stopKeepalive?.();
           if (controller.signal.aborted || reply.raw.destroyed) return;
           if (!streaming) throw error;
           const failure = errorBody(error).error;

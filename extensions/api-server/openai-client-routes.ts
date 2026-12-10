@@ -4,12 +4,14 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { errorBody, outputMessage, responseObject, type ExecutionEvent } from "./openai-contract.ts";
 import { clientError, type ClientRequest, type ClientLeg } from "./openai-client-contract.ts";
 import type { ClientToolsRuntime } from "./openai-client-runtime.ts";
+import { startSseKeepalive } from "./openai-sse-keepalive.ts";
 import type { OpenAICallCapture } from "./openai-call-capture.ts";
 
 type SseWriter = (reply: FastifyReply, frame: string, signal: AbortSignal) => Promise<void>;
 export async function handleClientToolResponse(request: FastifyRequest, reply: FastifyReply, input: ClientRequest, runtime: ClientToolsRuntime, write: SseWriter, id: string, capture?: OpenAICallCapture): Promise<FastifyReply> {
   const controller = new AbortController();
   let finished = false;
+  let stopKeepalive: (() => void) | undefined;
   const disconnected = () => { if (!finished) { controller.abort(); runtime.cancel(input); } cleanup(); };
   const completed = () => { finished = true; cleanup(); };
   const cleanup = () => { reply.raw.off("close", disconnected); reply.raw.off("finish", completed); request.raw.off("aborted", disconnected); };
@@ -28,6 +30,7 @@ export async function handleClientToolResponse(request: FastifyRequest, reply: F
       reply.hijack();
       for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) reply.raw.setHeader(name, value);
       reply.raw.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" }); reply.raw.flushHeaders(); streaming = true;
+      stopKeepalive = startSseKeepalive(reply.raw, controller.signal);
       await event("response.created", { response: response([]) }); await event("response.in_progress", { response: response([]) });
     } else {
       if (!ready) throw clientError("invalid_stream", "Stream was not initialized.", 502);
@@ -45,6 +48,7 @@ export async function handleClientToolResponse(request: FastifyRequest, reply: F
   try {
     capture?.stage("execution");
     const leg = await runtime.execute(input, emit, controller.signal, capture ? { requestId: id, record: capture.activity.record } : undefined);
+    stopKeepalive?.();
     if (!ready || partial !== leg.text) throw clientError("invalid_stream", "Pi output does not match the completed stream.", 502);
     const output: unknown[] = [];
     if (leg.text) output.push(outputMessage(messageId, leg.text, leg.finishReason === "length" ? "incomplete" : "completed"));
@@ -74,6 +78,7 @@ export async function handleClientToolResponse(request: FastifyRequest, reply: F
     capture?.stage("response", { response: body, terminalEvent });
     reply.raw.end(); return reply;
   } catch (error) {
+    stopKeepalive?.();
     if (controller.signal.aborted || reply.raw.destroyed) return reply;
     // A validation rejection can leave an issued delegation waiting for a
     // corrected result. Transport failures must instead cancel its worker.

@@ -67,13 +67,21 @@ test("disabled and inapplicable profiles keep legacy responses and ignore client
 });
 for (const stream of [false, true]) test(`Responses JSON/SSE delegated calls settle and resume without fake text (stream=${stream})`, async (t) => {
   const h = await harness(t);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const execute = h.runtime.execute.bind(h.runtime);
+  h.runtime.execute = (request, emit, ...args) => execute(request, async (event) => {
+    await emit(event);
+    if (event.type === "ready") t.mock.timers.tick(15_000);
+  }, ...args);
   const first = await h.send(initial("support", stream)); assert.equal(first.statusCode, 200, first.payload);
+  assert.equal(first.payload.includes("\n\n: keepalive\n\n"), stream);
   const result = stream ? terminal(first.payload) : first.json();
   assert.equal(result.output.length, 1); const call = result.output[0]; assert.equal(call.type, "function_call"); assert.equal(call.name, "view_file");
   if (stream) { assert.ok(first.payload.includes("response.function_call_arguments.delta")); assert.ok(!first.payload.includes("response.content_part.added")); }
   const wrong = await h.send(continuation(call, "value", { model: "different" })); assert.equal(wrong.statusCode, 409);
   const changed = await h.send(continuation(call, "value", { input: [{ role: "user", content: "Changed original" }, call, { type: "function_call_output", call_id: call.call_id, output: "value" }] })); assert.equal(changed.statusCode, 409);
   const final = await h.send(continuation(call, "DOCUMENT_TOKEN", { stream })); assert.equal(final.statusCode, 200, final.payload);
+  assert.equal(final.payload.includes("\n\n: keepalive\n\n"), stream);
   const answer = stream ? terminal(final.payload) : final.json();
   assert.equal(answer.output[0].content[0].text, "Client document: DOCUMENT_TOKEN");
   assert.deepEqual(h.logs.map(({ outcome }) => outcome), ["success", "error", "error", "success"]);

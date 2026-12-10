@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
 import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
+import { startSseKeepalive } from "../extensions/api-server/openai-sse-keepalive.ts";
 import { OPENAI_BODY_BYTES } from "../extensions/lib/openai-limits.ts";
 import { CompatibilityError, normalizeRequest, type CompletionRequest } from "../extensions/api-server/openai-contract.ts";
 import { registerCompatibilityRoutes, writeSse, type CompatibilityBackend } from "../extensions/api-server/openai-routes.ts";
@@ -35,7 +37,24 @@ async function app(overrides: Partial<CompatibilityBackend> = {}) {
 }
 const headers = { authorization: "Bearer test-token" };
 const url = (protocol: string) => protocol === "chat" ? "/v1/chat/completions" : "/v1/responses";
-function frames(text: string) { return text.split("\n\n").filter(Boolean).map((frame) => { const data = frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6); return data === "[DONE]" ? data : JSON.parse(data); }); }
+function frames(text: string) { return text.split("\n\n").filter((frame) => frame && !frame.startsWith(":")).map((frame) => { const data = frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6); return data === "[DONE]" ? data : JSON.parse(data); }); }
+
+test("SSE keepalive skips backpressure and stops immediately when the caller aborts", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const writes: string[] = [];
+  const raw = { destroyed: false, writableEnded: false, writableNeedDrain: true, write: (frame: string) => writes.push(frame) };
+  const controller = new AbortController();
+  const stop = startSseKeepalive(raw as unknown as ServerResponse, controller.signal);
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(writes, []);
+  raw.writableNeedDrain = false;
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(writes, [": keepalive\n\n"]);
+  controller.abort();
+  t.mock.timers.tick(15_000);
+  assert.equal(writes.length, 1);
+  stop();
+});
 
 test("normalization preserves structured chronological context and text parts", () => {
   const request = normalizeRequest({ model: "support", messages: [{ role: "system", content: "Policy" }, { role: "user", content: [{ type: "text", text: "Ada" }] }, { role: "assistant", content: "Hello Ada" }, { role: "developer", content: "Be brief" }, { role: "user", content: "My name?" }] }, "chat");
@@ -109,6 +128,33 @@ for (const protocol of ["chat", "responses"] as const) {
       assert.deepEqual(events.map((value) => value.sequence_number), events.map((_, index) => index));
       assert.equal(events.at(-1).response.output[0].content[0].text, "Hello"); assert.equal(events.at(-1).response.usage.total_tokens, 16);
       assert.equal(events[4].item_id, events[2].item.id);
+    }
+  });
+  test(`${protocol}: keepalive comments precede the final SSE event and never appear in JSON`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const server = await app({ execute: async (_request, emit) => {
+      await emit({ type: "ready" });
+      t.mock.timers.tick(15_000);
+      await emit({ type: "text", delta: "Hello" });
+      return { text: "Hello", finishReason: "stop", usage };
+    } });
+    t.after(() => server.close());
+    for (const stream of [true, false]) {
+      const response = await server.inject({ method: "POST", url: url(protocol), headers, payload: body(protocol, stream) });
+      assert.equal(response.statusCode, 200);
+      if (stream) {
+        assert.match(response.body, /\n\n: keepalive\n\n/);
+        assert.ok(response.body.indexOf(": keepalive") < response.body.indexOf("Hello"));
+        const events = frames(response.body);
+        if (protocol === "chat") assert.equal(events.at(-1), "[DONE]");
+        else {
+          assert.equal(events.at(-1).type, "response.completed");
+          assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
+        }
+      } else {
+        assert.doesNotMatch(response.body, /keepalive/);
+        assert.equal(response.json().model, "support");
+      }
     }
   });
   test(`${protocol}: reports truncation correctly in JSON and SSE`, async (t) => {

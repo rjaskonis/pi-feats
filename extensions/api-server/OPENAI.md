@@ -252,7 +252,7 @@ Except for explicitly enabled Responses client function exchanges described abov
 
 ## Output, usage and failures
 
-All assistant text is exposed incrementally, including narration before internal tools. Non-empty assistant turns are separated by two newlines in both JSON and SSE. Responses currently merges these turns into one output message. Reasoning blocks and raw tool results are never part of visible output. Terminal success waits for full Pi settlement, including automatic continuations and retries.
+All assistant text is exposed incrementally, including narration before internal tools. Non-empty assistant turns are separated by two newlines in both JSON and SSE. Responses currently merges these turns into one output message. Reasoning blocks and raw tool results are never part of visible output. Terminal success waits for full Pi settlement, including automatic continuations and retries. During execution, an open SSE stream sends a keepalive comment every 15 seconds when the connection can accept writes. The comments do not add assistant text or protocol events, and do not change client timeouts that limit the total request duration. JSON responses are unchanged.
 
 If an extension rewrites already-streamed text instead of preserving its prefix, the request fails with `output_rewritten`; it never reports a contradictory successful final response. This applies to JSON too so both modes have the same policy. Extensions that require arbitrary completed-message rewrites are not compatible with this incremental-output mode.
 

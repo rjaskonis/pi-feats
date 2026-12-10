@@ -6,7 +6,8 @@ import { dataUrl, tinyPng } from "./fixtures/openai-attachments.ts";
 import { proxyError, proxyPiRequest } from "../extensions/pi-console-webui/lib/api-proxy.ts";
 import { registerCompatibilityRoutes } from "../extensions/api-server/openai-routes.ts";
 
-test("Console proxy preserves SSE, streams immediately and cancels upstream on body cancellation", { timeout: 10_000 }, async (t) => {
+test("Console proxy relays SSE and idle keepalives before completion, and cancels upstream on body cancellation", { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   let aborted!: () => void;
   const abortSeen = new Promise<void>((resolve) => { aborted = resolve; });
   const server = Fastify();
@@ -25,8 +26,16 @@ test("Console proxy preserves SSE, streams immediately and cancels upstream on b
   const response = await proxyPiRequest(new Request("http://console/api/pi/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "support", input: [{ role: "user", content: [{ type: "input_image", image_url: dataUrl("image/png", Buffer.concat([tinyPng, Buffer.alloc(1_100_000)])) }] }], stream: true }) }), ["v1", "responses"], { apiUrl, apiToken: "proxy-test" });
   assert.equal(response.status, 200); assert.match(response.headers.get("content-type")!, /text\/event-stream/);
   assert.equal(response.headers.get("x-accel-buffering"), "no"); assert.match(response.headers.get("cache-control")!, /no-transform/);
-  const reader = response.body!.getReader();
-  assert.match(new TextDecoder().decode((await reader.read()).value), /response.created/);
+  const reader = response.body!.getReader(), decoder = new TextDecoder();
+  assert.match(decoder.decode((await reader.read()).value), /response.created/);
+  t.mock.timers.tick(15_000);
+  let idleBody = "";
+  while (!idleBody.includes(": keepalive\n\n")) {
+    const { done, value } = await reader.read();
+    assert.equal(done, false);
+    idleBody += decoder.decode(value, { stream: true });
+  }
+  assert.doesNotMatch(idleBody, /response.completed/);
   await reader.cancel(); await abortSeen;
 });
 
