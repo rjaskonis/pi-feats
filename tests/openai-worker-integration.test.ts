@@ -46,7 +46,7 @@ for (const resident of [false, true]) test(`${resident ? "resident" : "dedicated
   t.after(() => new Promise<void>((resolve) => provider.close(() => resolve())));
   const port = (provider.address() as { port: number }).port;
   const extensions = [resolve("extensions/profiles.ts"), resolve("extensions/api-server/index.ts"), resolve("extensions/guardrails/index.ts"), resolve("extensions/cli-resources.ts")];
-  const settings = { extensions, defaultProvider: "fixture", defaultModel: "fixture", defaultThinkingLevel: "off", compaction: { enabled: false } };
+  const settings = { extensions, defaultProvider: "fixture", defaultModel: "fixture", defaultThinkingLevel: "off", compaction: { enabled: false }, pulseContext: { enabled: false } };
   await writeFile(join(root, "settings.json"), JSON.stringify(settings));
   await writeFile(join(root, ".env"), "FIXTURE_API_KEY=fixture-default-token\n");
   await writeFile(join(root, "models.json"), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "$FIXTURE_API_KEY", api: "openai-completions", models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 }] } } }));
@@ -68,7 +68,7 @@ for (const resident of [false, true]) test(`${resident ? "resident" : "dedicated
       const config = JSON.parse(await readFile(join(named, "settings.json"), "utf8"));
       await writeFile(join(named, "settings.json"), JSON.stringify({ ...config, sandbox: true }));
     }
-    const request = normalizeRequest({ model: profile, tools: [{ type: "function", name: "do_not_run_client_tool", parameters: {} }], tool_choice: "none", temperature: 0.123, max_output_tokens: 1, store: true, background: true, instructions: "Request fixture instructions", input: [{ role: "system", content: "Caller fixture policy" }, { role: "user", content: "My name is Ada" }, { role: "assistant", content: "Welcome Ada" }, { role: "user", content: "Hello" }] }, "responses");
+    const request = normalizeRequest({ model: profile, tools: [{ type: "function", name: "do_not_run_client_tool", parameters: {} }], temperature: 0.123, max_output_tokens: 1, store: true, background: true, instructions: "Request fixture instructions", input: [{ role: "system", content: "Caller fixture policy" }, { role: "user", content: "My name is Ada" }, { role: "assistant", content: "Welcome Ada" }, { role: "user", content: "Hello" }] }, "responses");
     const events: any[] = [];
     const result = await run(request, async (event) => { events.push(event); });
     assert.equal(result.text, "Hello Ada");
@@ -77,7 +77,6 @@ for (const resident of [false, true]) test(`${resident ? "resident" : "dedicated
     const call = calls.at(-1);
     assert.equal(call.model, "fixture");
     assert.notEqual(call.temperature, 0.123); assert.notEqual(call.max_tokens, 1); assert.notEqual(call.max_completion_tokens, 1);
-    assert.notEqual(call.tool_choice, "none");
     assert.ok(!call.tools.some((tool: any) => tool.function.name === "do_not_run_client_tool"));
     assert.equal(authorizations.at(-1), profile === "default" ? "Bearer fixture-default-token" : "Bearer fixture-support-token");
     assert.ok(call.messages.some((message: any) => message.role === "assistant" && message.content.includes("Welcome Ada")));

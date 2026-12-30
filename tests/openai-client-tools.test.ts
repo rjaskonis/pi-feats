@@ -54,7 +54,7 @@ test("structured client outputs and history are bounded and never impersonate in
 });
 test("disabled and inapplicable profiles keep legacy responses and ignore client preferences", async (t) => {
   const h = await harness(t); h.config({});
-  const response = await h.send({ ...initial(), tools: "previously ignored", tool_choice: "required", temperature: 0 });
+  const response = await h.send({ ...initial(), tools: "previously ignored", temperature: 0 });
   assert.equal(response.statusCode, 200); assert.equal(response.json().output[0].content[0].text, "Legacy unchanged");
   assert.deepEqual(response.json().tools, []); assert.equal(h.launches(), 0);
   h.config(settings());
@@ -91,6 +91,29 @@ for (const stream of [false, true]) test(`Responses JSON/SSE delegated calls set
   assert.equal(result.usage.output_tokens + answer.usage.output_tokens, 5);
   assert.equal(h.launches(), 1); assert.equal(h.runtime.size, 0);
   const replay = await h.send(continuation(call)); assert.equal(replay.statusCode, 409); assert.equal(h.launches(), 1);
+});
+test("tool choice filters delegation and is inherited across continuations", async (t) => {
+  const h = await harness(t);
+  const choose = (...names: string[]) => ({ type: "allowed_tools", mode: "auto", tools: names.map((name) => ({ type: "function", name })) });
+  for (const choice of ["none", choose("read")]) {
+    const response = await h.send({ ...initial(), tool_choice: choice });
+    assert.equal(response.statusCode, 200, response.payload);
+    assert.deepEqual(response.json().tool_choice, choice);
+    assert.deepEqual(response.json().tools, []);
+  }
+  assert.equal(h.launches(), 0);
+  const choice = choose("read", tool.name);
+  const first = await h.send({ ...initial(), tool_choice: choice });
+  assert.equal(first.statusCode, 200, first.payload);
+  assert.deepEqual(first.json().tool_choice, choice);
+  const call = first.json().output[0];
+  const changed = await h.send(continuation(call, "file", { tool_choice: "none" }));
+  assert.equal(changed.statusCode, 409, changed.payload);
+  assert.equal(changed.json().error.param, "tool_choice");
+  const resumed = await h.send(continuation(call, "file"));
+  assert.equal(resumed.statusCode, 200, resumed.payload);
+  assert.deepEqual(resumed.json().tool_choice, choice);
+  assert.equal(h.launches(), 1);
 });
 test("duplicate, forged, changed-schema and concurrent resumes cannot start replacement work", async (t) => {
   const h = await harness(t), first = await h.send(initial()), call = first.json().output[0];

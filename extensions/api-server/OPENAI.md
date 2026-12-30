@@ -93,11 +93,35 @@ with client.responses.stream(model="support", input="Hello", store=False) as str
     final_response = stream.get_final_response()
 ```
 
-## Client options are ignored by default
+## Request-scoped tool choice
+
+Both POST endpoints support these `tool_choice` values:
+
+- Omitted, `null` or `"auto"`: keep the profile's existing tool and Skill behavior.
+- `"none"`: no agent tools or Skill catalog. The profile's model, instructions, SOUL and Guardrails remain unchanged.
+- `allowed_tools` in `"auto"` mode: intersect exact names with the tools already active for this profile and request. Unknown, inactive and unauthorized names do not activate any tools. An empty list allows none. The model may answer without calling a tool.
+
+Chat Completions request field:
+
+```json
+{"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[{"type":"function","function":{"name":"read"}}]}}}
+```
+
+Responses request field:
+
+```json
+{"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"read"},{"type":"function","name":"view_file"}]}}
+```
+
+A restricted request includes the Skill catalog only if the effective Pi tool list includes a reader (`read` or `bash`). A delegated client function is not a Skill reader. The restriction controls the Pi tool registry and Skill catalog, not instruction text already present in the history or the capabilities of tools explicitly allowed (for example, `bash` still runs under the profile's sandbox policy). Ordinary compatibility requests do not expand `/skill:` commands. No changes persist to the profile or the next request.
+
+Only named function references are supported. `"required"`, `allowed_tools` with mode `"required"`, and forced single-tool choices return HTTP 400. An allowlist never registers new tools; Responses client functions still need declarations and explicit profile approval. A pending client-function exchange inherits its initial choice if the continuation omits it and returns HTTP 409 if the caller tries to change it.
+
+## Other client options are ignored by default
 
 No compatibility header or client-specific setting is required. Both POST endpoints accept and discard additional top-level options rather than returning `unsupported_parameter`. In particular:
 
-- Client-owned `tools` are ignored unless the profile explicitly enables Responses client functions below. Chat Completions always retains the existing ignore behavior. `tool_choice`, `parallel_tool_calls`, legacy `functions` and `function_call` remain ignored. Client options never replace the profile's internal tools or execution policy.
+- Client-owned `tools` are ignored unless the profile explicitly enables Responses client functions below. Chat Completions always ignores client-owned tool definitions. `parallel_tool_calls`, legacy `functions` and `function_call` are ignored. `tool_choice` can only narrow the applicable tool set, as documented above.
 - Generation controls such as `temperature`, `top_p`, `top_k`, token limits (`max_tokens`, `max_completion_tokens`, `max_output_tokens`), penalties, seed, stop sequences and reasoning settings are ignored. The profile's configured provider/model and runtime settings remain unchanged. A caller-supplied token limit is not enforced.
 - Output preferences such as structured `response_format` / `text.format`, log probabilities, modalities, audio options and `include` are ignored. The API still returns text without a JSON/schema guarantee or reasoning output.
 - `n`, `store`, `background`, `truncation`, service-tier preferences and unknown provider-specific options are ignored. Ordinary calls still produce one synchronous, stateless response without storage, even if the caller asks otherwise. An explicitly enabled client-tool exchange retains only its bounded, temporary execution state until its outstanding calls finish or expire.

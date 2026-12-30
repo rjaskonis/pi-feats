@@ -1,6 +1,6 @@
 /** Bounded, profile-scoped continuation actors; ordinary requests never allocate one. */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { CompatibilityError, normalizeRequest, type ExecutionEvent, type ConversationMessage, type CompletionRequest } from "./openai-contract.ts";
+import { CompatibilityError, normalizeRequest, normalizeToolChoice, permitsTool, type ExecutionEvent, type ConversationMessage, type CompletionRequest } from "./openai-contract.ts";
 import { attachmentFailures, attachmentError, profileModelFailure, providerFailure } from "./openai-errors.ts";
 import { WORKER_EVENT_PREFIX } from "./openai-execution.ts";
 import { OPENAI_BODY_BYTES } from "../lib/openai-limits.ts";
@@ -238,16 +238,18 @@ export class ClientToolsRuntime {
   constructor(options: ClientRuntimeOptions) { this.options = options; }
   get size(): number { return this.actors.size; }
   async select(body: unknown): Promise<{ client?: ClientRequest; legacy?: CompletionRequest }> {
+    const raw = body as any;
+    const toolChoice = normalizeToolChoice(raw?.tool_choice, "responses");
     let legacyError: unknown, legacy: CompletionRequest | undefined;
     try { legacy = normalizeRequest(body, "responses"); } catch (error) { legacyError = error; }
-    const raw = body as any;
     const history = Array.isArray(raw?.input) && raw.input.some((item: any) => ["function_call", "function_call_output"].includes(item?.type));
     if (legacyError && !history) throw legacyError;
+    if (!history && toolChoice === "none") return { legacy };
     if (typeof raw?.model !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(raw.model)) { if (legacyError) throw legacyError; return { legacy }; }
     const settings = await this.options.settings(raw.model);
     const policy = clientToolPolicy(settings);
     if (!policy.enabled) { this.revoke(raw.model); if (legacyError) throw legacyError; return { legacy }; }
-    if (!history && !acceptedClientTools(raw.tools, policy).length) { if (legacyError) throw legacyError; return { legacy }; }
+    if (!history && !acceptedClientTools(raw.tools, policy).some((tool) => permitsTool(toolChoice, tool.name))) { if (legacyError) throw legacyError; return { legacy }; }
     return { client: normalizeClientRequest(body, policy) };
   }
   private watch(): void {
@@ -272,8 +274,10 @@ export class ClientToolsRuntime {
     if (existing) {
       if (existing.initial.request.profile !== input.request.profile) throw clientError("client_tool_profile_mismatch", "The client continuation belongs to another profile.", 409);
       if (existing.version !== version || policyFingerprint(existing.policy) !== policyFingerprint(policy)) { existing.cancel(); throw clientError("client_tool_policy_changed", "The profile configuration changed.", 409); }
-      if (input.toolsSupplied && fingerprint([...input.tools].sort((a, b) => a.name.localeCompare(b.name))) !== fingerprint([...existing.initial.tools].sort((a, b) => a.name.localeCompare(b.name)))) throw clientError("client_tool_context_mismatch", "Client function definitions cannot change during a pending exchange.", 409);
       const original = existing.initial.request;
+      if (input.request.toolChoice !== undefined && fingerprint(input.request.toolChoice) !== fingerprint(original.toolChoice ?? "auto")) throw clientError("client_tool_context_mismatch", "tool_choice cannot change during a pending exchange.", 409, "tool_choice");
+      const supplied = input.tools.filter((tool) => permitsTool(original.toolChoice, tool.name));
+      if (input.toolsSupplied && fingerprint(supplied.sort((a, b) => a.name.localeCompare(b.name))) !== fingerprint([...existing.initial.tools].sort((a, b) => a.name.localeCompare(b.name)))) throw clientError("client_tool_context_mismatch", "Client function definitions cannot change during a pending exchange.", 409);
       if (input.request.messages.length && (input.request.messages.length < original.messages.length || fingerprint(input.request.messages.slice(0, original.messages.length)) !== fingerprint(original.messages) || input.request.instructions !== original.instructions)) throw clientError("client_tool_context_mismatch", "The continuation changed the original request context.", 409);
       for (const item of input.input) if (item.kind === "call") {
         const historical = existing.initial.input.find((entry) => entry.kind === "call" && entry.call.call_id === item.call.call_id);
@@ -288,10 +292,13 @@ export class ClientToolsRuntime {
       const outputs = input.outputs.filter((output) => existing.pending.has(output.call_id));
       const lastResult = input.input.reduce((last, item, index) => item.kind === "result" && existing.pending.has(item.output.call_id) ? index : last, -1);
       const additions = input.input.slice(lastResult + 1).flatMap((item) => item.kind === "message" && input.request.messages[item.index].role === "user" ? [input.request.messages[item.index]] : []);
+      input.request.toolChoice = original.toolChoice;
+      input.tools = existing.initial.tools;
       return existing.resume(outputs, additions, emit, signal, activity);
     }
     ensureInitialClientRequest(input);
     if (this.actors.size >= (this.options.maxWorkers ?? CLIENT_LIMITS.workers) || [...this.actors].filter((actor) => actor.initial.request.profile === input.request.profile).length >= (this.options.perProfile ?? CLIENT_LIMITS.perProfile)) throw clientError("client_tool_capacity", "Too many active client tool executions. Retry later without replaying completed server actions.", 429);
+    input.tools = input.tools.filter((tool) => permitsTool(input.request.toolChoice, tool.name));
     const actor = new ClientActor(input, policy, version, this.options.transport?.(input.request.profile) ?? this.options.launch(input.request.profile), (owner, calls) => { for (const call of calls) { if (this.calls.has(call.call_id)) throw new Error("Duplicate continuation ID."); this.calls.set(call.call_id, owner); } }, (owner) => {
       this.actors.delete(owner);
       for (const [id, value] of this.calls) if (value === owner) this.calls.delete(id);

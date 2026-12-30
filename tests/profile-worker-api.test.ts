@@ -12,7 +12,7 @@ test("HTTP compatibility and Direct share a resident profile process, preserve s
   await mkdir(join(homedir(), ".cache"), { recursive: true });
   // /tmp is broadly accessible in the sandbox, so isolation probes live outside it.
   const root = await mkdtemp(join(homedir(), ".cache", "pi-profile-worker-api-")), profile = join(root, "profiles", "support");
-  await mkdir(profile, { recursive: true }); t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(profile, "sessions"), { recursive: true }); t.after(() => rm(root, { recursive: true, force: true }));
   // Optional installed npm dependencies belong to the shared runtime, not the
   // profile. The sandbox grants this runtime tree read-only, as in production.
   if (process.env.PI_OPENAI_TEST_RUNTIME_NPM_DIR) await symlink(process.env.PI_OPENAI_TEST_RUNTIME_NPM_DIR, join(root, "npm"), "dir");
@@ -82,6 +82,7 @@ export default function(pi) {
     await Promise.resolve();
     if (JSON.stringify(event).includes("DIRTY_JOB_MARKER")) { setInterval(() => {}, 60000).unref(); process.on("beforeExit", () => {}); globalThis.__fixtureIdentity = identity; }
     if (JSON.stringify(event).includes("BROKEN_CLEANUP_MARKER")) brokenCleanup = true;
+    if (JSON.stringify(event).includes("LATE_TOOL_ACTIVATION")) pi.setActiveTools([...pi.getActiveTools(), "write", "read"]);
     return { systemPrompt: event.systemPrompt + "\\nWORKER_PID=" + process.pid + ";IDENTITY=" + identity + ";TURNS=" + (++turns) + ";MEMORY=" + directMemory + ";GLOBAL=" + (globalThis.__fixtureIdentity ?? "none") + ";CUSTOM_PROVIDER=" + ctx.modelRegistry.getRegisteredProviderIds().includes("scope-fixture") + ";PROXY=" + proxyStorage.getStore() + ";PREVIOUS_PROXY=" + previousProxy + ";PREVIOUS_HELPER=" + previousHelper };
   }));
   pi.on("session_shutdown", () => { if (brokenCleanup) throw new Error("Fixture cleanup failed"); });
@@ -131,7 +132,7 @@ export default function(pi) {
       assert.match(messages, /PREVIOUS_PROXY=none/);
       if (!integrationPaths.length) assert.match(messages, /PREVIOUS_HELPER=BASE_HELPER_FIXTURE/);
     }
-    assert.equal(res.status, expected, `${text}\nFixture calls: ${JSON.stringify(calls.slice(-2))}`); return res.headers.get("content-type")?.includes("text/event-stream") ? text : JSON.parse(text);
+    assert.equal(res.status, expected, `${path}: ${text}\nAPI diagnostics: ${diagnostics.slice(-4000)}`); return res.headers.get("content-type")?.includes("text/event-stream") ? text : JSON.parse(text);
   };
   const wire = () => JSON.stringify(calls.at(-1).messages);
   const pid = () => wire().match(/WORKER_PID=(\d+)/)?.[1];
@@ -167,6 +168,31 @@ export default function(pi) {
   assert.equal(apiCalls[0].id, warmId);
   assert.equal(apiCalls[0].outcome, "success");
   assert.equal(apiCalls[2].id, coldId);
+  const wireTools = () => (calls.at(-1).tools ?? []).map((tool: any) => tool.function.name);
+  assert.ok(wireTools().includes("read"));
+  assert.match(wire(), /Trace fixture skill/);
+  const none = await post("/v1/responses", { model: "support", input: "LATE_TOOL_ACTIVATION", instructions: "KEEP_BASE_INSTRUCTIONS", tool_choice: "none" });
+  assert.equal(none.tool_choice, "none");
+  assert.deepEqual(wireTools(), []);
+  assert.doesNotMatch(wire(), /Trace fixture skill|PRIVATE_SKILL_CONTENT_MARKER/);
+  assert.match(wire(), /KEEP_BASE_INSTRUCTIONS/);
+  assert.match(wire(), /EXTERNAL_EXTENSION_LOADED/);
+  assert.equal(pid(), firstPid);
+  const choose = (...names: string[]) => ({ type: "allowed_tools", mode: "auto", tools: names.map((name) => ({ type: "function", name })) });
+  const noReader = choose("pulse_results", "write");
+  const restricted = await post("/v1/responses", { model: "support", input: "LATE_TOOL_ACTIVATION", tool_choice: noReader });
+  assert.deepEqual(restricted.tool_choice, noReader);
+  assert.deepEqual(wireTools(), ["pulse_results"]);
+  assert.doesNotMatch(wire(), /Trace fixture skill/);
+  const chatAllow = { type: "allowed_tools", allowed_tools: { mode: "auto", tools: ["read", "write"].map((name) => ({ type: "function", function: { name } })) } };
+  await post("/v1/chat/completions", { model: "support", messages: [{ role: "user", content: "READ_SKILL_PROBE" }], tool_choice: chatAllow });
+  assert.deepEqual(wireTools(), ["read"]);
+  assert.match(wire(), /Trace fixture skill/);
+  assert.match(wire(), /PRIVATE_SKILL_CONTENT_MARKER/);
+  await post("/v1/responses", { model: "support", input: "UNRESTRICTED_AGAIN" });
+  assert.ok(wireTools().includes("read") && wireTools().includes("bash"));
+  assert.match(wire(), /Trace fixture skill/);
+  assert.equal(pid(), firstPid);
   if (process.env.PI_OPENAI_TEST_NONO === "1") {
     const toolsResponse = await post("/v1/responses", { model: "support", input: "READ_OWN_PROBE BASH_PREVIEW_PROBE" });
     assert.ok(wire().includes("OWN_WORKSPACE_DATA")); assert.equal(pid(), firstPid);

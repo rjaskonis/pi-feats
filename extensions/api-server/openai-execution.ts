@@ -11,6 +11,7 @@ import { loadPulseResultsContext, pulseResultsToolName } from "../pulse/results-
 import { latencyMs, observeModelLatency, type WorkerLatency } from "./latency-trace.ts";
 import { OPENAI_BODY_BYTES, OPENAI_ATTACHMENT_BYTES, OPENAI_TEXT_CHARACTERS } from "../lib/openai-limits.ts";
 import { CompatibilityError, type CompletionRequest, type CompletionResult, type ExecutionEvent, type TokenUsage } from "./openai-contract.ts";
+import { restrictOpenAITools } from "./openai-tool-loadout.ts";
 import { ToolPreviewBudget, toolActivityPolicy, toolArgumentPreview, toolResultPreview } from "./tool-activity-preview.ts";
 
 export const WORKER_EVENT_PREFIX = "PI_OPENAI_EVENT:";
@@ -190,7 +191,15 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
     const pulseContext = statelessApiCall && process.env.PI_PROFILE_ROOT
       ? await loadPulseResultsContext(process.env.PI_PROFILE_ROOT, agentDir, request.profile)
       : undefined;
-    const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, additionalExtensionPaths,
+    const toolChoice = request.toolChoice === "auto" ? undefined : request.toolChoice;
+    let skillsVisible = toolChoice === undefined;
+    class RequestResourceLoader extends DefaultResourceLoader {
+      override getSkills() {
+        const result = super.getSkills();
+        return skillsVisible ? result : { ...result, skills: [] };
+      }
+    }
+    const loader = new RequestResourceLoader({ cwd, agentDir, settingsManager, additionalExtensionPaths,
       extensionFactories: [
         { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "on" }) },
         { name: "tool-search", builtin: true, factory: createToolSearchExtension() },
@@ -220,7 +229,7 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
       }
     }
     controller.signal.throwIfAborted();
-    session = (await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: manager, modelRuntime: runtime })).session;
+    session = (await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: manager, modelRuntime: runtime, ...(toolChoice === "none" ? { noTools: "all" as const } : {}) })).session;
     const configuredProvider = settingsManager.getDefaultProvider(), configuredModel = settingsManager.getDefaultModel();
     if ((configuredProvider && session.model?.provider !== configuredProvider) || (configuredModel && session.model?.id !== configuredModel)) {
       throw profileModelFailure("profile_model_unavailable")!;
@@ -255,6 +264,7 @@ export async function runCompatibilityWorker(host?: typeof import("@earendil-wor
     if (pulseContext) session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), pulseResultsToolName])]);
     if (request.messages.some((message) => message.documents?.length) || (session.model?.api === CODEX_FILE_API && (hooks || request.messages.some((message) => message.images?.length)))) nativeFiles = installCodexFileBridge(session, request, controller.signal, { toolImages: !!hooks });
     if (hooks) await hooks.started(session, request, host ?? await import("@earendil-works/pi-coding-agent"));
+    if (toolChoice !== undefined) restrictOpenAITools(session, toolChoice, (visible) => { skillsVisible = visible; });
     if (resident || hooks?.clientToolPrefix) {
       const skills = loader.getSkills().skills;
       const skillPaths = new Map(skills.map((skill) => [resolve(skill.filePath), skill.name]));

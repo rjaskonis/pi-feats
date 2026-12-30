@@ -45,6 +45,7 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
       if (diagnostics) assert.equal(JSON.stringify(body.messages).split("CLIENT_PULSE_FIXTURE").length - 1, 1);
       assert.ok(body.tools.some((tool: any) => (tool.function?.name ?? tool.name) === "internal_once"));
       assert.ok(body.tools.some((tool: any) => (tool.function?.name ?? tool.name) === "client__view_file"));
+      if (diagnostics && !historicalTurn) assert.deepEqual(body.tools.map((tool: any) => tool.function?.name ?? tool.name).sort(), ["client__view_file", "internal_once"]);
       assert.ok((body.instructions ?? body.messages?.[0].content).includes("Preserve the profile policy"));
       const finished = mode === "codex" ? body.input.filter((item: any) => item.type === "function_call_output") : body.messages.filter((message: any) => message.role === "tool");
       const toolCalls = ["internal_once", "client__view_file", "client__view_file"].map((name, index) => ({ index, id: `native_${index}`, type: "function", function: { name, arguments: JSON.stringify(index === 0 ? {} : { file_id: `doc_${index}` }) } }));
@@ -99,9 +100,10 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
   registerCompatibilityRoutes(app, { clientTools: runtime, authorized: (header) => header === "Bearer fixture", profiles: async () => [{ name: "support" }], validateProfile: async () => {}, execute: async () => { throw new Error("Unexpected legacy execution"); }, logCall: (call, stages) => activities.set(call.id, stages.find((stage) => stage.id === "execution")?.activity) });
   const tools = [{ type: "function", name: wireTool, description: "Read an attached document in the client", parameters: { type: "object", properties: { file_id: { type: "string" } }, required: ["file_id"] } }];
   const input: any[] = [{ role: "user", content: "Read the two attached documents after the internal action" }];
+  const toolChoice = { type: "allowed_tools", mode: "auto", tools: ["internal_once", wireTool].map((name) => ({ type: "function", name })) };
   let totalInput = 0, totalOutput = 0, delegations = 0;
   for (let round = 0; round < 5; round++) {
-    const response = await app.inject({ method: "POST", url: "/v1/responses", headers: { authorization: "Bearer fixture" }, payload: { model: "support", input, tools, stream: true } });
+    const response = await app.inject({ method: "POST", url: "/v1/responses", headers: { authorization: "Bearer fixture" }, payload: { model: "support", input, tools, stream: true, ...(diagnostics && round === 0 ? { tool_choice: toolChoice } : {}) } });
     if (providerError) throw providerError;
     if (mode === "collision") { assert.equal(response.statusCode, 400, response.payload); assert.equal(calls.length, 0); assert.ok(!existsSync(join(profile, "once.count"))); return; }
     if (mode === "truncated" && response.statusCode !== 200) { assert.equal(response.statusCode, 502, response.payload); assert.ok(!response.payload.includes("response.function_call_arguments.done")); break; }
@@ -110,8 +112,11 @@ export default function(pi) { ${mode === "failed" ? 'pi.on("tool_result",async(e
     const terminal = events.find((event) => event.type === "response.completed");
     if (mode === "truncated" && events.some((event) => event.type === "response.failed")) { assert.ok(!events.some((event) => event.type === "response.function_call_arguments.done")); break; }
     assert.ok(terminal, response.payload);
-    assert.ok(!response.payload.includes("PRIVATE_INTERNAL_VALUE")); assert.ok(!response.payload.includes('"name":"internal_once"'));
-    const result = terminal.response; totalInput += result.usage.input_tokens; totalOutput += result.usage.output_tokens;
+    assert.ok(!response.payload.includes("PRIVATE_INTERNAL_VALUE"));
+    const result = terminal.response;
+    assert.ok(![...result.tools, ...result.output].some((item: any) => item.name === "internal_once"));
+    if (diagnostics) assert.deepEqual(result.tool_choice, toolChoice);
+    totalInput += result.usage.input_tokens; totalOutput += result.usage.output_tokens;
     const clientCalls = result.output.filter((item: any) => item.type === "function_call");
     const activity = activities.get(result.id);
     assert.ok(activity);

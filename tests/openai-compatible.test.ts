@@ -14,7 +14,7 @@ const body = (protocol: "chat" | "responses", stream = false) => protocol === "c
 const normalized = () => normalizeRequest(body("chat"), "chat");
 const ignoredClientOptions = {
   tools: [{ type: "function", function: { name: "get_current_timestamp", parameters: { type: "object", properties: {} } } }],
-  tool_choice: "required", parallel_tool_calls: true, functions: [{ name: "legacy_tool" }], function_call: "auto",
+  parallel_tool_calls: true, functions: [{ name: "legacy_tool" }], function_call: "auto",
   temperature: 0.5, top_p: 0.9, top_k: 20, min_p: 0.1, max_tokens: 1000, max_completion_tokens: 1000, max_output_tokens: 1000,
   frequency_penalty: 0.5, presence_penalty: 0.5, seed: 42, stop: ["END"], logprobs: true, top_logprobs: 5, logit_bias: { "1": -10 },
   reasoning_effort: "high", reasoning: { effort: "high", summary: "auto" }, include: ["reasoning.encrypted_content"],
@@ -69,6 +69,20 @@ test("Responses accepts instructions and previous output messages as caller-owne
 });
 
 for (const protocol of ["chat", "responses"] as const) {
+  test(`${protocol}: parses exact tool choices and rejects unsupported forcing`, () => {
+    const base = body(protocol);
+    const choose = (names: string[], mode = "auto") => {
+      const tools = names.map((name) => protocol === "chat" ? { type: "function", function: { name } } : { type: "function", name });
+      return protocol === "chat" ? { type: "allowed_tools", allowed_tools: { mode, tools } } : { type: "allowed_tools", mode, tools };
+    };
+    assert.equal(normalizeRequest(base, protocol).toolChoice, undefined);
+    for (const tool_choice of ["auto", "none"]) assert.equal(normalizeRequest({ ...base, tool_choice }, protocol).toolChoice, tool_choice);
+    assert.deepEqual(normalizeRequest({ ...base, tool_choice: choose(["read", "bash", "read"]) }, protocol).toolChoice, { names: ["bash", "read"] });
+    assert.deepEqual(normalizeRequest({ ...base, tool_choice: choose([]) }, protocol).toolChoice, { names: [] });
+    for (const tool_choice of ["required", { type: "function", name: "read" }, choose(["read"], "required"), choose(["*"])]) {
+      assert.throws(() => normalizeRequest({ ...base, tool_choice }, protocol), (error) => error instanceof CompatibilityError && error.status === 400);
+    }
+  });
   test(`${protocol}: ignores client execution preferences without forwarding them or mutating input`, () => {
     const input = { ...body(protocol), ...structuredClone(ignoredClientOptions) };
     const original = structuredClone(input);
